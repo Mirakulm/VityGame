@@ -11,17 +11,27 @@ import {
   RARITY_META,
 } from '../data/gameData';
 
-export interface VoxelHeroRig {
+export interface ArticulatedHeroRig {
   root: THREE.Group;
-  sprite: THREE.Sprite;
-  spriteMat: THREE.SpriteMaterial;
+  bodyYaw: THREE.Group;
+  pelvis: THREE.Group;
+  torso: THREE.Group;
+  headPivot: THREE.Group;
+  capePivot: THREE.Group;
+  leftShoulder: THREE.Group;
+  rightShoulder: THREE.Group;
+  leftWeaponMount: THREE.Group;
+  rightWeaponMount: THREE.Group;
+  leftHip: THREE.Group;
+  rightHip: THREE.Group;
   clockHalo: THREE.Group;
   unfreezeChargeRing: THREE.Mesh;
   droneOrbit: THREE.Group;
+  swordOrbit: THREE.Group;
+  aegisOrbit: THREE.Group;
   shieldDome: THREE.Mesh;
   petContainer: THREE.Group;
-  baseScaleX: number;
-  baseScaleY: number;
+  accentColor: number;
 }
 
 export interface VoxelEnemyRig {
@@ -57,9 +67,8 @@ export interface FixedMapLayout {
 }
 
 const unitBox = new THREE.BoxGeometry(1, 1, 1);
-const texLoader = new THREE.TextureLoader();
-const heroTexCache = new Map<string, THREE.Texture>();
 const slashTexCache = new Map<number, THREE.CanvasTexture>();
+const faceTexCache = new Map<AvatarId, THREE.CanvasTexture>();
 let hazardWarningTexCache: THREE.CanvasTexture | null = null;
 
 function createCanvasTexture(
@@ -87,6 +96,67 @@ function createCanvasTexture(
   return tex;
 }
 
+// Expressive stylized anime-chibi face texture for 3D voxel hero heads!
+function getHeroFaceTexture(avatarId: AvatarId): THREE.CanvasTexture {
+  if (faceTexCache.has(avatarId)) return faceTexCache.get(avatarId)!;
+  const eyeColors: Record<AvatarId, { iris: string; glow: string; hair: string; visor?: string }> = {
+    chrono: { iris: '#06b6d4', glow: '#67e8f9', hair: '#1e293b' },
+    sakura: { iris: '#ec4899', glow: '#fbcfe8', hair: '#4c0519' },
+    gilded: { iris: '#eab308', glow: '#fef08a', hair: '#ca8a04' },
+    hacker: { iris: '#10b981', glow: '#6ee7b7', hair: '#0f172a', visor: 'rgba(52, 211, 153, 0.34)' },
+  };
+  const cfg = eyeColors[avatarId];
+  const tex = createCanvasTexture(64, 64, (ctx, w, h) => {
+    // Warm anime skin base
+    ctx.fillStyle = '#fde2cc';
+    ctx.fillRect(0, 0, w, h);
+    // Subtle cheek blush
+    ctx.fillStyle = 'rgba(244, 114, 182, 0.32)';
+    ctx.fillRect(7, 42, 10, 5);
+    ctx.fillRect(47, 42, 10, 5);
+
+    // Top hair bangs fringe
+    ctx.fillStyle = cfg.hair;
+    ctx.fillRect(0, 0, w, 15);
+    ctx.fillRect(4, 15, 10, 8);
+    ctx.fillRect(24, 15, 16, 6);
+    ctx.fillRect(50, 15, 10, 8);
+
+    // Crisp expressive anime eyes (left & right)
+    for (const ex of [13, 39]) {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(ex - 1, 24, 14, 16);
+      ctx.fillStyle = cfg.iris;
+      ctx.fillRect(ex + 1, 28, 10, 11);
+      ctx.fillStyle = cfg.glow;
+      ctx.fillRect(ex + 2, 34, 8, 4);
+      // White anime eye sparkle
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(ex + 2, 27, 4, 4);
+      ctx.fillRect(ex + 8, 32, 2, 2);
+    }
+
+    // Confident smirk / mouth
+    ctx.fillStyle = '#9a3412';
+    ctx.fillRect(27, 49, 10, 3);
+    if (avatarId === 'hacker') {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(28, 49, 8, 2);
+    }
+
+    // Neon hacker translucent visor overlay across eyes
+    if (cfg.visor) {
+      ctx.fillStyle = cfg.visor;
+      ctx.fillRect(4, 22, 56, 19);
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(5, 23, 54, 17);
+    }
+  });
+  faceTexCache.set(avatarId, tex);
+  return tex;
+}
+
 function createLabFloorTexture(
   theme: 'lab' | 'armory' | 'reactor' | 'vault' | 'boss',
   repeat = 7
@@ -108,40 +178,27 @@ function createLabFloorTexture(
     (ctx, w, h) => {
       ctx.fillStyle = palette.seam;
       ctx.fillRect(0, 0, w, h);
-
       const half = w / 2;
       for (let gx = 0; gx < 2; gx += 1) {
         for (let gy = 0; gy < 2; gy += 1) {
           const x = gx * half + 3;
           const y = gy * half + 3;
           const s = half - 6;
-
           ctx.fillStyle = (gx + gy) % 2 === 0 ? palette.tile : palette.base;
           ctx.fillRect(x, y, s, s);
-
           ctx.fillStyle = 'rgba(255,255,255,0.09)';
           ctx.fillRect(x, y, s, 2);
           ctx.fillRect(x, y, 2, s);
-
           ctx.strokeStyle = 'rgba(0,0,0,0.28)';
           ctx.lineWidth = 2;
           ctx.strokeRect(x + 8, y + 8, s - 16, s - 16);
-
           ctx.fillStyle = palette.bolt;
           ctx.fillRect(x + 4, y + 4, 3, 3);
           ctx.fillRect(x + s - 7, y + 4, 3, 3);
           ctx.fillRect(x + 4, y + s - 7, 3, 3);
           ctx.fillRect(x + s - 7, y + s - 7, 3, 3);
-
-          if (gx === 1 && gy === 0) {
-            ctx.fillStyle = 'rgba(0,0,0,0.32)';
-            for (let v = 0; v < 4; v += 1) {
-              ctx.fillRect(x + 14, y + 14 + v * 8, s - 28, 3);
-            }
-          }
         }
       }
-
       ctx.fillStyle = palette.accent;
       ctx.globalAlpha = 0.25;
       ctx.fillRect(0, half - 1, w, 2);
@@ -159,29 +216,22 @@ function createLabWallTexture(accentHex: string): THREE.CanvasTexture {
     (ctx, w, h) => {
       ctx.fillStyle = '#243542';
       ctx.fillRect(0, 0, w, h);
-
       ctx.fillStyle = '#1b2833';
       ctx.fillRect(0, 0, 10, h);
       ctx.fillRect(60, 0, 8, h);
       ctx.fillRect(118, 0, 10, h);
-
       ctx.fillStyle = '#0c1622';
       ctx.fillRect(16, 12, 38, 22);
       ctx.fillStyle = accentHex;
       ctx.fillRect(20, 16, 22, 3);
       ctx.fillRect(20, 22, 30, 2);
       ctx.fillRect(20, 27, 16, 2);
-
       ctx.fillStyle = '#121d26';
       ctx.fillRect(74, 12, 38, 24);
       ctx.fillStyle = '#334d5e';
-      for (let i = 0; i < 4; i += 1) {
-        ctx.fillRect(78, 15 + i * 5, 30, 2);
-      }
-
+      for (let i = 0; i < 4; i += 1) ctx.fillRect(78, 15 + i * 5, 30, 2);
       ctx.fillStyle = accentHex;
       ctx.fillRect(0, 2, w, 3);
-
       const sy = h - 10;
       ctx.fillStyle = '#111827';
       ctx.fillRect(0, sy, w, 10);
@@ -248,7 +298,6 @@ export function getHazardWarningTexture(): THREE.CanvasTexture {
       const cx = w / 2;
       const cy = h / 2;
       ctx.clearRect(0, 0, w, h);
-
       ctx.beginPath();
       ctx.arc(cx, cy, 56, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(244, 63, 94, 0.22)';
@@ -256,7 +305,6 @@ export function getHazardWarningTexture(): THREE.CanvasTexture {
       ctx.lineWidth = 5;
       ctx.strokeStyle = '#facc15';
       ctx.stroke();
-
       ctx.beginPath();
       ctx.moveTo(cx, 32);
       ctx.lineTo(94, 88);
@@ -267,7 +315,6 @@ export function getHazardWarningTexture(): THREE.CanvasTexture {
       ctx.stroke();
       ctx.fillStyle = 'rgba(250, 204, 21, 0.25)';
       ctx.fill();
-
       ctx.fillStyle = '#fef08a';
       ctx.fillRect(cx - 4, 49, 8, 20);
       ctx.fillRect(cx - 4, 74, 8, 7);
@@ -287,24 +334,23 @@ export function getAnimeSlashTexture(colorHexNum: number): THREE.CanvasTexture {
       const cx = w / 2;
       const cy = h / 2;
       ctx.clearRect(0, 0, w, h);
-
       const grad = ctx.createRadialGradient(cx, cy, 42, cx, cy, 122);
       grad.addColorStop(0, 'rgba(255,255,255,0)');
-      grad.addColorStop(0.55, cssHex);
+      grad.addColorStop(0.52, cssHex);
       grad.addColorStop(0.84, '#ffffff');
       grad.addColorStop(0.96, '#fde047');
       grad.addColorStop(1, 'rgba(255,255,255,0)');
 
       ctx.save();
       ctx.beginPath();
-      ctx.arc(cx, cy, 120, -1.38, 1.38, false);
-      ctx.arc(cx - 16, cy, 76, 1.38, -1.38, true);
+      ctx.arc(cx, cy, 120, -1.42, 1.42, false);
+      ctx.arc(cx - 16, cy, 74, 1.42, -1.42, true);
       ctx.closePath();
       ctx.fillStyle = grad;
       ctx.fill();
 
       ctx.beginPath();
-      ctx.arc(cx, cy, 108, -1.18, 1.18, false);
+      ctx.arc(cx, cy, 108, -1.2, 1.2, false);
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 10;
       ctx.lineCap = 'round';
@@ -338,7 +384,7 @@ function makeBox(
     emissive: opts?.emissive ?? 0x000000,
     emissiveIntensity: opts?.emissiveIntensity ?? 0,
     metalness: opts?.metalness ?? 0.25,
-    roughness: opts?.roughness ?? 0.5,
+    roughness: opts?.roughness ?? 0.45,
   });
   const mesh = new THREE.Mesh(unitBox, mat);
   mesh.scale.set(w, h, d);
@@ -352,7 +398,7 @@ function makeShadowDisc(radius: number): THREE.Mesh {
   const mat = new THREE.MeshBasicMaterial({
     color: 0x020617,
     transparent: true,
-    opacity: 0.52,
+    opacity: 0.54,
     depthWrite: false,
   });
   const mesh = new THREE.Mesh(geo, mat);
@@ -361,35 +407,104 @@ function makeShadowDisc(radius: number): THREE.Mesh {
   return mesh;
 }
 
-export function createPetVoxelMesh(petId: PetId): THREE.Group {
-  const spec = PETS[petId];
+// ==================== 3D HAND-MOUNTED WEAPON MODELS ====================
+function buildBladeMesh(length: number, width: number, bladeColor: number, handleColor = 0x1e293b): THREE.Group {
   const g = new THREE.Group();
-  const body = makeBox(0.58, 0.48, 0.58, 0x1e293b, {
-    emissive: spec.color,
-    emissiveIntensity: 0.35,
+  const handle = makeBox(0.11, 0.11, 0.34, handleColor);
+  handle.position.set(0, 0, 0.1);
+  const guard = makeBox(0.32, 0.12, 0.1, 0xfacc15, { emissive: 0xca8a04, emissiveIntensity: 0.5 });
+  guard.position.set(0, 0, 0.28);
+  const blade = makeBox(width, 0.07, length, 0xffffff, {
+    emissive: bladeColor,
+    emissiveIntensity: 1.45,
+    metalness: 0.6,
+    roughness: 0.15,
   });
-  const eye = makeBox(0.32, 0.16, 0.12, spec.color, {
-    emissive: spec.color,
-    emissiveIntensity: 1.5,
+  blade.position.set(0, 0, 0.33 + length / 2);
+  const edge = makeBox(width * 1.45, 0.035, length * 0.94, bladeColor, {
+    emissive: bladeColor,
+    emissiveIntensity: 1.2,
   });
-  eye.position.set(0, 0.04, 0.28);
-  const crown = makeBox(0.24, 0.2, 0.24, 0xfacc15, {
-    emissive: 0xfacc15,
-    emissiveIntensity: 0.9,
-  });
-  crown.position.set(0, 0.34, 0);
-  g.add(body, eye, crown);
+  edge.position.set(0, 0, 0.34 + length / 2);
+  g.add(handle, guard, blade, edge);
   return g;
 }
 
-export function createHeroVoxelRig(avatarId: AvatarId, weaponId: WeaponId, petId: PetId | null): VoxelHeroRig {
-  const root = new THREE.Group();
-  const av = AVATARS.find((a) => a.id === avatarId) || AVATARS[0];
+function buildPistolMesh(accentColor: number): THREE.Group {
+  const g = new THREE.Group();
+  const grip = makeBox(0.12, 0.26, 0.16, 0x1e293b);
+  grip.position.set(0, -0.1, 0.08);
+  const barrel = makeBox(0.14, 0.16, 0.62, 0xeab308, {
+    emissive: 0xca8a04,
+    emissiveIntensity: 0.35,
+    metalness: 0.7,
+    roughness: 0.25,
+  });
+  barrel.position.set(0, 0.04, 0.32);
+  const muzzle = makeBox(0.11, 0.11, 0.14, accentColor, {
+    emissive: accentColor,
+    emissiveIntensity: 1.6,
+  });
+  muzzle.position.set(0, 0.04, 0.66);
+  g.add(grip, barrel, muzzle);
+  return g;
+}
 
-  root.add(makeShadowDisc(0.95));
+export function attachWeaponToHeroRig(rig: ArticulatedHeroRig, weaponId: WeaponId): void {
+  rig.leftWeaponMount.clear();
+  rig.rightWeaponMount.clear();
+  rig.droneOrbit.visible = weaponId === 'frost_drones';
+
+  if (weaponId === 'chrono_twinblade') {
+    rig.rightWeaponMount.add(buildBladeMesh(1.35, 0.13, 0x22d3ee));
+    rig.leftWeaponMount.add(buildBladeMesh(1.22, 0.12, 0x38bdf8));
+  } else if (weaponId === 'sakura_katana') {
+    rig.rightWeaponMount.add(buildBladeMesh(1.95, 0.11, 0xf472b6, 0x881337));
+    // Left hand holds glowing sakura sheath!
+    const sheath = makeBox(0.12, 0.12, 1.35, 0x311022, { emissive: 0xf472b6, emissiveIntensity: 0.3 });
+    sheath.position.set(0, -0.05, 0.35);
+    rig.leftWeaponMount.add(sheath);
+  } else if (weaponId === 'gilded_pistols') {
+    rig.rightWeaponMount.add(buildPistolMesh(0xfacc15));
+    rig.leftWeaponMount.add(buildPistolMesh(0xfacc15));
+  } else if (weaponId === 'cyber_whip') {
+    const emitter = makeBox(0.24, 0.24, 0.34, 0x0f172a, { emissive: 0x34d399, emissiveIntensity: 0.85 });
+    emitter.position.set(0, 0, 0.18);
+    const whipSeg = makeBox(0.08, 0.08, 1.45, 0x34d399, { emissive: 0x10b981, emissiveIntensity: 1.5 });
+    whipSeg.position.set(0, 0, 0.95);
+    rig.rightWeaponMount.add(emitter, whipSeg);
+    const holoPad = makeBox(0.32, 0.08, 0.38, 0x34d399, { emissive: 0x34d399, emissiveIntensity: 1.1 });
+    holoPad.position.set(0, 0.05, 0.22);
+    rig.leftWeaponMount.add(holoPad);
+  } else if (weaponId === 'breaker_greatsword') {
+    rig.rightWeaponMount.add(buildBladeMesh(2.25, 0.34, 0xf97316, 0x292524));
+  } else if (weaponId === 'quantum_railgun') {
+    const body = makeBox(0.24, 0.26, 1.85, 0x1e293b, { metalness: 0.65, roughness: 0.25 });
+    body.position.set(0, 0.04, 0.78);
+    const core = makeBox(0.14, 0.12, 1.92, 0x38bdf8, { emissive: 0x22d3ee, emissiveIntensity: 1.6 });
+    core.position.set(0, 0.12, 0.84);
+    rig.rightWeaponMount.add(body, core);
+  } else {
+    // Frost Drones controller rod
+    const rod = makeBox(0.14, 0.14, 1.05, 0x312e81, { emissive: 0xa78bfa, emissiveIntensity: 1.0 });
+    rod.position.set(0, 0, 0.45);
+    rig.rightWeaponMount.add(rod);
+  }
+}
+
+// ==================== HIGH-DETAIL ARTICULATED 3D CHIBI-VOXEL HEROES ====================
+export function createHeroVoxelRig(
+  avatarId: AvatarId,
+  weaponId: WeaponId,
+  petId: PetId | null
+): ArticulatedHeroRig {
+  const av = AVATARS.find((a) => a.id === avatarId) || AVATARS[0];
+  const root = new THREE.Group();
+
+  root.add(makeShadowDisc(0.92));
 
   const footRing = new THREE.Mesh(
-    new THREE.RingGeometry(0.82, 0.98, 28),
+    new THREE.RingGeometry(0.76, 0.92, 28),
     new THREE.MeshBasicMaterial({
       color: av.accentColor,
       side: THREE.DoubleSide,
@@ -401,49 +516,169 @@ export function createHeroVoxelRig(avatarId: AvatarId, weaponId: WeaponId, petId
   footRing.position.y = 0.04;
   root.add(footRing);
 
-  let tex = heroTexCache.get(av.portraitUrl);
-  if (!tex) {
-    tex = texLoader.load(av.portraitUrl);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.minFilter = THREE.LinearFilter;
-    tex.magFilter = THREE.LinearFilter;
-    heroTexCache.set(av.portraitUrl, tex);
+  const bodyYaw = new THREE.Group();
+  root.add(bodyYaw);
+
+  const pelvis = new THREE.Group();
+  pelvis.position.y = 0.64;
+  bodyYaw.add(pelvis);
+
+  // Palette per avatar
+  const pal: Record<
+    AvatarId,
+    { coat: number; inner: number; pants: number; boot: number; hair: number; trim: number }
+  > = {
+    chrono: { coat: 0xe2e8f0, inner: 0x0f172a, pants: 0x1e293b, boot: 0x0f172a, hair: 0x1e293b, trim: 0x22d3ee },
+    sakura: { coat: 0xfff1f2, inner: 0x3b0764, pants: 0x1f1221, boot: 0x3f1022, hair: 0x881337, trim: 0xf472b6 },
+    gilded: { coat: 0x1e1b2e, inner: 0x27272a, pants: 0x18181b, boot: 0x422006, hair: 0xeab308, trim: 0xfacc15 },
+    hacker: { coat: 0x111827, inner: 0x064e3b, pants: 0x1e293b, boot: 0x065f46, hair: 0x0f172a, trim: 0x34d399 },
+  };
+  const c = pal[avatarId];
+
+  // Articulated Legs
+  const makeLeg = (xOffset: number): THREE.Group => {
+    const hip = new THREE.Group();
+    hip.position.set(xOffset, 0, 0);
+    const thigh = makeBox(0.24, 0.32, 0.26, c.pants);
+    thigh.position.y = -0.18;
+    const boot = makeBox(0.27, 0.3, 0.34, c.boot);
+    boot.position.set(0, -0.46, 0.04);
+    const sole = makeBox(0.28, 0.07, 0.36, c.trim, { emissive: c.trim, emissiveIntensity: 0.9 });
+    sole.position.set(0, -0.6, 0.04);
+    hip.add(thigh, boot, sole);
+    return hip;
+  };
+  const leftHip = makeLeg(-0.2);
+  const rightHip = makeLeg(0.2);
+  pelvis.add(leftHip, rightHip);
+
+  // Articulated Torso
+  const torso = new THREE.Group();
+  torso.position.y = 0.06;
+  pelvis.add(torso);
+
+  const chest = makeBox(0.7, 0.68, 0.44, c.coat);
+  chest.position.y = 0.34;
+  const innerVest = makeBox(0.34, 0.64, 0.46, c.inner);
+  innerVest.position.y = 0.34;
+  const coreBadge = makeBox(0.18, 0.22, 0.08, c.trim, { emissive: c.trim, emissiveIntensity: 1.3 });
+  coreBadge.position.set(0, 0.4, 0.24);
+  const belt = makeBox(0.74, 0.14, 0.48, 0x0f172a);
+  belt.position.y = 0.06;
+  const buckle = makeBox(0.2, 0.15, 0.1, 0xfacc15, { emissive: 0xeab308, emissiveIntensity: 0.8 });
+  buckle.position.set(0, 0.06, 0.23);
+  const collar = makeBox(0.74, 0.16, 0.5, c.trim, { emissive: c.trim, emissiveIntensity: 0.45 });
+  collar.position.y = 0.66;
+  torso.add(chest, innerVest, coreBadge, belt, buckle, collar);
+
+  // Articulated Fluttering Cape / Coat-Tail / Scarf
+  const capePivot = new THREE.Group();
+  capePivot.position.set(0, 0.62, -0.22);
+  const capeBody = makeBox(0.66, 0.72, 0.09, c.coat);
+  capeBody.position.set(0, -0.36, -0.05);
+  const capeTrim = makeBox(0.68, 0.12, 0.11, c.trim, { emissive: c.trim, emissiveIntensity: 0.95 });
+  capeTrim.position.set(0, -0.68, -0.05);
+  capePivot.add(capeBody, capeTrim);
+  torso.add(capePivot);
+
+  // Articulated Chibi Head with Crisp Anime Face Texture & Signature Hair/Headgear!
+  const headPivot = new THREE.Group();
+  headPivot.position.set(0, 0.74, 0);
+  torso.add(headPivot);
+
+  const faceMat = new THREE.MeshStandardMaterial({ map: getHeroFaceTexture(avatarId), roughness: 0.55 });
+  const skinSideMat = new THREE.MeshStandardMaterial({ color: 0xfde2cc, roughness: 0.6 });
+  const hairMat = new THREE.MeshStandardMaterial({ color: c.hair, roughness: 0.5 });
+  const headBox = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.78, 0.78), [
+    skinSideMat,
+    skinSideMat,
+    hairMat,
+    skinSideMat,
+    faceMat, // +Z is front!
+    hairMat,
+  ]);
+  headBox.position.y = 0.4;
+  headBox.castShadow = true;
+  headPivot.add(headBox);
+
+  // Layered 3D Hair Crown + Side Locks + Avatar-Specific Headgear
+  const hairTop = makeBox(0.92, 0.24, 0.88, c.hair);
+  hairTop.position.set(0, 0.8, -0.03);
+  const hairBack = makeBox(0.9, 0.62, 0.22, c.hair);
+  hairBack.position.set(0, 0.45, -0.38);
+  const sideL = makeBox(0.14, 0.52, 0.28, c.hair);
+  sideL.position.set(-0.44, 0.46, 0.14);
+  const sideR = makeBox(0.14, 0.52, 0.28, c.hair);
+  sideR.position.set(0.44, 0.46, 0.14);
+  headPivot.add(hairTop, hairBack, sideL, sideR);
+
+  if (avatarId === 'chrono') {
+    const spike1 = makeBox(0.22, 0.34, 0.24, 0x22d3ee, { emissive: 0x06b6d4, emissiveIntensity: 0.6 });
+    spike1.position.set(0.15, 0.98, 0.05);
+    spike1.rotation.z = -0.3;
+    const ahoge = makeBox(0.16, 0.28, 0.18, c.hair);
+    ahoge.position.set(-0.14, 0.96, 0.1);
+    ahoge.rotation.z = 0.35;
+    headPivot.add(spike1, ahoge);
+  } else if (avatarId === 'sakura') {
+    // High samurai ponytail + glowing pink ribbon!
+    const ribbon = makeBox(0.54, 0.22, 0.18, 0xf472b6, { emissive: 0xec4899, emissiveIntensity: 0.95 });
+    ribbon.position.set(0, 0.92, -0.25);
+    const tail = makeBox(0.32, 0.68, 0.26, 0x9f1239);
+    tail.position.set(0, 0.48, -0.58);
+    tail.rotation.x = 0.35;
+    headPivot.add(ribbon, tail);
+  } else if (avatarId === 'gilded') {
+    // Wide-brim cyber-cowboy hat with golden neon band!
+    const brim = makeBox(1.36, 0.1, 1.28, 0x18181b);
+    brim.position.set(0, 0.86, 0);
+    const hatCrown = makeBox(0.82, 0.34, 0.82, 0x27272a);
+    hatCrown.position.set(0, 1.06, 0);
+    const band = makeBox(0.86, 0.1, 0.86, 0xfacc15, { emissive: 0xeab308, emissiveIntensity: 1.2 });
+    band.position.set(0, 0.95, 0);
+    headPivot.add(brim, hatCrown, band);
+  } else {
+    // Neon Hacker oversized emerald-gold cyber headphones + floating gold coin!
+    const headband = makeBox(1.04, 0.14, 0.24, 0x34d399, { emissive: 0x10b981, emissiveIntensity: 0.85 });
+    headband.position.set(0, 0.94, 0);
+    const earL = makeBox(0.18, 0.36, 0.36, 0xfacc15, { emissive: 0x34d399, emissiveIntensity: 0.75 });
+    earL.position.set(-0.52, 0.5, 0);
+    const earR = makeBox(0.18, 0.36, 0.36, 0xfacc15, { emissive: 0x34d399, emissiveIntensity: 0.75 });
+    earR.position.set(0.52, 0.5, 0);
+    headPivot.add(headband, earL, earR);
   }
 
-  const spriteMat = new THREE.SpriteMaterial({
-    map: tex,
-    transparent: true,
-    alphaTest: 0.08,
-    depthWrite: false,
-  });
-  const sprite = new THREE.Sprite(spriteMat);
-  const baseScaleX = 2.65;
-  const baseScaleY = 3.25;
-  sprite.scale.set(baseScaleX, baseScaleY, 1);
-  sprite.position.set(0, 1.52, 0);
-  sprite.renderOrder = 6;
-  root.add(sprite);
+  // Articulated Left & Right Arms + Weapon Mounts
+  const makeArm = (xOffset: number): { shoulder: THREE.Group; mount: THREE.Group } => {
+    const shoulder = new THREE.Group();
+    shoulder.position.set(xOffset, 0.58, 0);
+    const upper = makeBox(0.22, 0.42, 0.24, c.coat);
+    upper.position.y = -0.18;
+    const cuff = makeBox(0.25, 0.14, 0.26, c.trim, { emissive: c.trim, emissiveIntensity: 0.75 });
+    cuff.position.y = -0.4;
+    const hand = makeBox(0.2, 0.18, 0.2, 0xfde2cc);
+    hand.position.y = -0.52;
+    const mount = new THREE.Group();
+    mount.position.set(0, -0.52, 0.08);
+    shoulder.add(upper, cuff, hand, mount);
+    return { shoulder, mount };
+  };
+  const left = makeArm(-0.48);
+  const right = makeArm(0.48);
+  torso.add(left.shoulder, right.shoulder);
 
   // Golden Chrono Clock Halo (visible during Time Stop)
   const clockHalo = new THREE.Group();
   clockHalo.position.y = 0.08;
   const ringMesh = new THREE.Mesh(
     new THREE.RingGeometry(1.3, 1.55, 36),
-    new THREE.MeshBasicMaterial({
-      color: 0xfacc15,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.94,
-    })
+    new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide, transparent: true, opacity: 0.94 })
   );
   ringMesh.rotation.x = -Math.PI / 2;
   clockHalo.add(ringMesh);
   for (let i = 0; i < 12; i += 1) {
     const a = (i / 12) * Math.PI * 2;
-    const tick = makeBox(0.09, 0.04, 0.28, 0xfef08a, {
-      emissive: 0xfacc15,
-      emissiveIntensity: 1.3,
-    });
+    const tick = makeBox(0.09, 0.04, 0.28, 0xfef08a, { emissive: 0xfacc15, emissiveIntensity: 1.3 });
     tick.castShadow = false;
     tick.position.set(Math.cos(a) * 1.65, 0.02, Math.sin(a) * 1.65);
     tick.rotation.y = -a + Math.PI / 2;
@@ -452,70 +687,214 @@ export function createHeroVoxelRig(avatarId: AvatarId, weaponId: WeaponId, petId
   clockHalo.visible = false;
   root.add(clockHalo);
 
-  // Expanding golden Unfreeze Burst Charge indicator during Time Stop
   const unfreezeChargeRing = new THREE.Mesh(
-    new THREE.RingGeometry(1.75, 2.0, 32),
-    new THREE.MeshBasicMaterial({
-      color: av.accentColor,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.65,
-    })
+    new THREE.RingGeometry(1.75, 2.02, 32),
+    new THREE.MeshBasicMaterial({ color: av.accentColor, side: THREE.DoubleSide, transparent: true, opacity: 0.65 })
   );
   unfreezeChargeRing.rotation.x = -Math.PI / 2;
   unfreezeChargeRing.position.y = 0.09;
   unfreezeChargeRing.visible = false;
   root.add(unfreezeChargeRing);
 
+  // Orbiting 3D Weapon Drones
   const droneOrbit = new THREE.Group();
   droneOrbit.position.y = 1.45;
   for (let i = 0; i < 3; i += 1) {
     const a = (i / 3) * Math.PI * 2;
-    const drone = makeBox(0.38, 0.26, 0.42, 0x818cf8, {
-      emissive: 0x6366f1,
-      emissiveIntensity: 1.0,
-    });
+    const drone = makeBox(0.38, 0.26, 0.42, 0x818cf8, { emissive: 0x6366f1, emissiveIntensity: 1.0 });
     drone.position.set(Math.cos(a) * 1.85, 0, Math.sin(a) * 1.85);
     droneOrbit.add(drone);
   }
   droneOrbit.visible = weaponId === 'frost_drones';
   root.add(droneOrbit);
 
+  // Dynamic Orbiting Phantom Swords Container (populated as player upgrades Phantom Swords module!)
+  const swordOrbit = new THREE.Group();
+  swordOrbit.position.y = 1.15;
+  root.add(swordOrbit);
+
+  // Dynamic Orbiting Aegis Shields Container
+  const aegisOrbit = new THREE.Group();
+  aegisOrbit.position.y = 1.1;
+  root.add(aegisOrbit);
+
   const shieldDome = new THREE.Mesh(
-    new THREE.SphereGeometry(1.42, 16, 12),
-    new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
-      transparent: true,
-      opacity: 0.22,
-      wireframe: true,
-    })
+    new THREE.SphereGeometry(1.38, 16, 12),
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.16, wireframe: true })
   );
-  shieldDome.position.y = 1.25;
+  shieldDome.position.y = 1.18;
   shieldDome.visible = false;
   root.add(shieldDome);
 
-  // Companion 3D Pet container
   const petContainer = new THREE.Group();
   petContainer.position.set(-1.55, 1.55, -0.9);
-  if (petId) {
-    petContainer.add(createPetVoxelMesh(petId));
-  }
+  if (petId) petContainer.add(createPetVoxelMesh(petId));
   root.add(petContainer);
 
-  return {
+  const rig: ArticulatedHeroRig = {
     root,
-    sprite,
-    spriteMat,
+    bodyYaw,
+    pelvis,
+    torso,
+    headPivot,
+    capePivot,
+    leftShoulder: left.shoulder,
+    rightShoulder: right.shoulder,
+    leftWeaponMount: left.mount,
+    rightWeaponMount: right.mount,
+    leftHip,
+    rightHip,
     clockHalo,
     unfreezeChargeRing,
     droneOrbit,
+    swordOrbit,
+    aegisOrbit,
     shieldDome,
     petContainer,
-    baseScaleX,
-    baseScaleY,
+    accentColor: av.accentColor,
   };
+
+  attachWeaponToHeroRig(rig, weaponId);
+  return rig;
 }
 
+// Holographic 3D Translucent Afterimage / Chrono Phantom Clone silhouette!
+export function createHeroAfterimageMesh(colorHex: number, opacity = 0.58): THREE.Group {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const head = new THREE.Mesh(unitBox, mat);
+  head.scale.set(0.82, 0.76, 0.76);
+  head.position.y = 1.82;
+  const torso = new THREE.Mesh(unitBox, mat);
+  torso.scale.set(0.68, 0.72, 0.44);
+  torso.position.y = 1.06;
+  const legL = new THREE.Mesh(unitBox, mat);
+  legL.scale.set(0.24, 0.62, 0.28);
+  legL.position.set(-0.2, 0.36, 0.14);
+  legL.rotation.x = 0.35;
+  const legR = new THREE.Mesh(unitBox, mat);
+  legR.scale.set(0.24, 0.62, 0.28);
+  legR.position.set(0.2, 0.36, -0.14);
+  legR.rotation.x = -0.35;
+  const blade = new THREE.Mesh(unitBox, mat);
+  blade.scale.set(0.14, 0.1, 1.5);
+  blade.position.set(0.54, 1.0, 0.65);
+  g.add(head, torso, legL, legR, blade);
+  return g;
+}
+
+// ==================== 3D SKILL VFX PREFABS ====================
+export function createPhantomSwordMesh(colorNum: number): THREE.Group {
+  const g = new THREE.Group();
+  const blade = makeBox(0.16, 0.08, 1.55, 0xffffff, { emissive: colorNum, emissiveIntensity: 1.7 });
+  blade.castShadow = false;
+  const aura = makeBox(0.28, 0.04, 1.68, colorNum, { emissive: colorNum, emissiveIntensity: 1.2 });
+  aura.castShadow = false;
+  const hilt = makeBox(0.36, 0.1, 0.12, 0xfacc15, { emissive: 0xfacc15, emissiveIntensity: 1.0 });
+  hilt.position.z = -0.7;
+  hilt.castShadow = false;
+  g.add(blade, aura, hilt);
+  return g;
+}
+
+export function createAegisShieldMesh(): THREE.Mesh {
+  const m = makeBox(0.76, 0.92, 0.16, 0x38bdf8, { emissive: 0x22d3ee, emissiveIntensity: 1.3 });
+  m.castShadow = false;
+  return m;
+}
+
+export function createMissileMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const body = makeBox(0.22, 0.22, 0.72, 0xf8fafc, { emissive: 0xf97316, emissiveIntensity: 0.4 });
+  const tip = makeBox(0.18, 0.18, 0.24, 0xef4444, { emissive: 0xef4444, emissiveIntensity: 1.3 });
+  tip.position.z = 0.42;
+  const flame = makeBox(0.16, 0.16, 0.34, 0xfacc15, { emissive: 0xfacc15, emissiveIntensity: 1.8 });
+  flame.position.z = -0.48;
+  g.add(body, tip, flame);
+  return g;
+}
+
+export function createBlackHoleMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const core = new THREE.Mesh(
+    new THREE.SphereGeometry(0.92, 16, 12),
+    new THREE.MeshBasicMaterial({ color: 0x05020d })
+  );
+  core.position.y = 1.05;
+  const ring1 = new THREE.Mesh(
+    new THREE.RingGeometry(1.15, 2.35, 32),
+    new THREE.MeshBasicMaterial({
+      color: 0xa855f7,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.78,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  ring1.rotation.x = -Math.PI / 2;
+  ring1.position.y = 0.16;
+  const ring2 = new THREE.Mesh(
+    new THREE.RingGeometry(1.0, 1.55, 28),
+    new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  ring2.rotation.x = -Math.PI / 2.5;
+  ring2.position.y = 1.05;
+  g.add(core, ring1, ring2);
+  return g;
+}
+
+export function createMeteorMesh(): THREE.Mesh {
+  const m = new THREE.Mesh(
+    new THREE.DodecahedronGeometry(0.85, 0),
+    new THREE.MeshStandardMaterial({
+      color: 0xf97316,
+      emissive: 0xfacc15,
+      emissiveIntensity: 1.5,
+      roughness: 0.3,
+    })
+  );
+  return m;
+}
+
+export function createBreakableCrateMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const box = makeBox(1.15, 1.1, 1.15, 0x1e293b);
+  box.position.y = 0.55;
+  const glowBand = makeBox(1.22, 0.24, 1.22, 0x22d3ee, { emissive: 0x22d3ee, emissiveIntensity: 1.1 });
+  glowBand.position.y = 0.58;
+  const cap = makeBox(0.75, 0.16, 0.75, 0xfacc15, { emissive: 0xeab308, emissiveIntensity: 0.85 });
+  cap.position.y = 1.16;
+  g.add(box, glowBand, cap);
+  return g;
+}
+
+export function createPetVoxelMesh(petId: PetId): THREE.Group {
+  const spec = PETS[petId];
+  const g = new THREE.Group();
+  const body = makeBox(0.58, 0.48, 0.58, 0x1e293b, { emissive: spec.color, emissiveIntensity: 0.35 });
+  const eye = makeBox(0.32, 0.16, 0.12, spec.color, { emissive: spec.color, emissiveIntensity: 1.5 });
+  eye.position.set(0, 0.04, 0.28);
+  const crown = makeBox(0.24, 0.2, 0.24, 0xfacc15, { emissive: 0xfacc15, emissiveIntensity: 0.9 });
+  crown.position.set(0, 0.34, 0);
+  g.add(body, eye, crown);
+  return g;
+}
+
+// ==================== ENEMIES, CHESTS, NPC POD, ZERO GATE & 5-ZONE WORLD ====================
 export function createEnemyVoxelRig(
   kind: 'striker' | 'crusher' | 'sniper' | 'carrier' | 'goldbot' | 'boss'
 ): VoxelEnemyRig {
@@ -612,26 +991,15 @@ export function createEnemyVoxelRig(
 
   const rimHalo = new THREE.Mesh(
     new THREE.RingGeometry(rimRadius - 0.12, rimRadius, 24),
-    new THREE.MeshBasicMaterial({
-      color: rimColor,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.78,
-    })
+    new THREE.MeshBasicMaterial({ color: rimColor, side: THREE.DoubleSide, transparent: true, opacity: 0.78 })
   );
   rimHalo.rotation.x = -Math.PI / 2;
   rimHalo.position.y = 0.04;
   root.add(rimHalo);
 
-  // Backstab highlight arc behind enemy (lights up during Time Stop so player knows where to flank!)
   const backstabArc = new THREE.Mesh(
     new THREE.RingGeometry(rimRadius + 0.15, rimRadius + 0.48, 16, 1, Math.PI * 0.65, Math.PI * 0.7),
-    new THREE.MeshBasicMaterial({
-      color: 0xf472b6,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.85,
-    })
+    new THREE.MeshBasicMaterial({ color: 0xf472b6, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
   );
   backstabArc.rotation.x = -Math.PI / 2;
   backstabArc.position.y = 0.06;
@@ -656,12 +1024,7 @@ export function createTreasureChestMesh(tier: 'silver' | 'gold' | 'legendary'): 
 
   const ring = new THREE.Mesh(
     new THREE.RingGeometry(0.95, 1.25, 24),
-    new THREE.MeshBasicMaterial({
-      color: baseColor,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.78,
-    })
+    new THREE.MeshBasicMaterial({ color: baseColor, side: THREE.DoubleSide, transparent: true, opacity: 0.78 })
   );
   ring.rotation.x = -Math.PI / 2;
   ring.position.y = 0.05;
@@ -674,7 +1037,6 @@ export function createNpcCryoPod(): THREE.Group {
   const g = new THREE.Group();
   const pedestal = makeBox(2.2, 0.35, 2.2, 0x1e293b);
   pedestal.position.y = 0.18;
-
   const glass = new THREE.Mesh(
     new THREE.CylinderGeometry(0.85, 0.9, 2.4, 16),
     new THREE.MeshStandardMaterial({
@@ -687,16 +1049,12 @@ export function createNpcCryoPod(): THREE.Group {
   );
   glass.position.y = 1.5;
   glass.name = 'npcGlass';
-
-  // Stylized trapped cryo-engineer figure inside
   const npcBody = makeBox(0.65, 1.05, 0.45, 0xf8fafc, { emissive: 0x38bdf8, emissiveIntensity: 0.4 });
   npcBody.position.y = 1.15;
   const npcHead = makeBox(0.55, 0.55, 0.5, 0xfde68a);
   npcHead.position.y = 1.98;
-
   const cap = makeBox(2.0, 0.32, 2.0, 0x334155, { emissive: 0x34d399, emissiveIntensity: 0.4 });
   cap.position.y = 2.82;
-
   const beacon = new THREE.Mesh(
     new THREE.CylinderGeometry(0.18, 0.45, 7.2, 12, 1, true),
     new THREE.MeshBasicMaterial({
@@ -708,19 +1066,12 @@ export function createNpcCryoPod(): THREE.Group {
     })
   );
   beacon.position.y = 3.6;
-
   const ring = new THREE.Mesh(
     new THREE.RingGeometry(1.4, 1.75, 28),
-    new THREE.MeshBasicMaterial({
-      color: 0x34d399,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.9,
-    })
+    new THREE.MeshBasicMaterial({ color: 0x34d399, side: THREE.DoubleSide, transparent: true, opacity: 0.9 })
   );
   ring.rotation.x = -Math.PI / 2;
   ring.position.y = 0.06;
-
   g.add(pedestal, glass, npcBody, npcHead, cap, beacon, ring);
   return g;
 }
@@ -737,31 +1088,18 @@ export function createZeroWarpGate(): THREE.Group {
   const header = new THREE.Mesh(unitBox, new THREE.MeshBasicMaterial({ map: ledTex }));
   header.scale.set(3.2, 0.78, 0.55);
   header.position.set(0, 3.85, 0);
-
   const vortex = new THREE.Mesh(
     new THREE.PlaneGeometry(2.35, 3.1),
-    new THREE.MeshBasicMaterial({
-      color: 0xc084fc,
-      transparent: true,
-      opacity: 0.58,
-      side: THREE.DoubleSide,
-    })
+    new THREE.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.58, side: THREE.DoubleSide })
   );
   vortex.position.set(0, 1.8, 0);
   vortex.name = 'portalVortex';
-
   const pad = new THREE.Mesh(
     new THREE.RingGeometry(1.1, 1.6, 28),
-    new THREE.MeshBasicMaterial({
-      color: 0xfacc15,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.9,
-    })
+    new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide, transparent: true, opacity: 0.9 })
   );
   pad.rotation.x = -Math.PI / 2;
   pad.position.set(0, 0.08, 1.4);
-
   g.add(base, leftPost, rightPost, header, vortex, pad);
   return g;
 }
@@ -769,14 +1107,9 @@ export function createZeroWarpGate(): THREE.Group {
 export function createLootBeam(rarity: LootRarity): THREE.Group {
   const meta = RARITY_META[rarity];
   const g = new THREE.Group();
-
-  const crystal = makeBox(0.62, 0.62, 0.62, meta.num, {
-    emissive: meta.num,
-    emissiveIntensity: 1.25,
-  });
+  const crystal = makeBox(0.62, 0.62, 0.62, meta.num, { emissive: meta.num, emissiveIntensity: 1.25 });
   crystal.position.y = 0.9;
   crystal.name = 'lootCrystal';
-
   const beam = new THREE.Mesh(
     new THREE.CylinderGeometry(0.16, 0.46, 6.2, 12, 1, true),
     new THREE.MeshBasicMaterial({
@@ -788,30 +1121,21 @@ export function createLootBeam(rarity: LootRarity): THREE.Group {
     })
   );
   beam.position.y = 3.1;
-
   const ring = new THREE.Mesh(
     new THREE.RingGeometry(0.7, 1.0, 24),
-    new THREE.MeshBasicMaterial({
-      color: meta.num,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.85,
-    })
+    new THREE.MeshBasicMaterial({ color: meta.num, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
   );
   ring.rotation.x = -Math.PI / 2;
   ring.position.y = 0.06;
-
   g.add(crystal, beam, ring);
   return g;
 }
 
-// Build the Fixed 5-Zone Interconnected 45° Isometric Cyberpunk Lab Complex!
 export function createFixedLabWorld(zeroDepth: number): FixedMapLayout {
   const group = new THREE.Group();
   const walkableRects: WalkableRect[] = [];
   const obstacles: PillarObstacle[] = [];
 
-  // Huge Outer Blueprint Void Grid
   const voidGrid = new THREE.GridHelper(130, 52, zeroDepth > 0 ? 0xc084fc : 0x22d3ee, 0x132033);
   voidGrid.position.set(-4, -1.35, -6);
   (voidGrid.material as THREE.Material).transparent = true;
@@ -839,26 +1163,18 @@ export function createFixedLabWorld(zeroDepth: number): FixedMapLayout {
       mesh.position.set(x, 1.6, z);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
-      const neon = makeBox(w + 0.06, 0.14, d + 0.06, accentNum, {
-        emissive: accentNum,
-        emissiveIntensity: 1.0,
-      });
+      const neon = makeBox(w + 0.06, 0.14, d + 0.06, accentNum, { emissive: accentNum, emissiveIntensity: 1.0 });
       neon.position.set(x, 3.26, z);
       group.add(mesh, neon);
     } else {
-      // Low cutaway curb on South / East sides so 45° SE camera NEVER gets obscured!
       const curb = makeBox(w, 0.38, d, 0x1e2e3b);
       curb.position.set(x, 0.19, z);
-      const trim = makeBox(w + 0.05, 0.08, d + 0.05, 0xfacc15, {
-        emissive: 0xfacc15,
-        emissiveIntensity: 0.7,
-      });
+      const trim = makeBox(w + 0.05, 0.08, d + 0.05, 0xfacc15, { emissive: 0xfacc15, emissiveIntensity: 0.7 });
       trim.position.set(x, 0.4, z);
       group.add(curb, trim);
     }
   };
 
-  // Openings per zone (which edges connect to bridges)
   const openings: Record<ZoneId, { N?: boolean; S?: boolean; W?: boolean; E?: boolean }> = {
     center: { N: true, W: true, E: true },
     west: { E: true, N: true },
@@ -886,7 +1202,6 @@ export function createFixedLabWorld(zeroDepth: number): FixedMapLayout {
       zoneId: zSpec.id,
     });
 
-    // Painted floor sector badge
     const badgeTex = createFloorBadgeTexture(
       zSpec.id === 'boss' ? 'LV.10 BOSS' : `LV.${zSpec.recommendedLevel}`,
       zSpec.shortName,
@@ -906,7 +1221,6 @@ export function createFixedLabWorld(zeroDepth: number): FixedMapLayout {
     const hd = zSpec.halfD;
     const gapHalf = 3.5;
 
-    // North (-Z) tall wall
     if (op.N) {
       const segW = hw - gapHalf;
       addWallSegment(zSpec.cx - gapHalf - segW / 2, zSpec.cz - hd - 0.35, segW, 0.7, wallTex, zSpec.accentNum, true);
@@ -914,8 +1228,6 @@ export function createFixedLabWorld(zeroDepth: number): FixedMapLayout {
     } else {
       addWallSegment(zSpec.cx, zSpec.cz - hd - 0.35, hw * 2 + 0.8, 0.7, wallTex, zSpec.accentNum, true);
     }
-
-    // West (-X) tall wall
     if (op.W) {
       const segD = hd - gapHalf;
       addWallSegment(zSpec.cx - hw - 0.35, zSpec.cz - gapHalf - segD / 2, 0.7, segD, wallTex, zSpec.accentNum, true);
@@ -923,8 +1235,6 @@ export function createFixedLabWorld(zeroDepth: number): FixedMapLayout {
     } else {
       addWallSegment(zSpec.cx - hw - 0.35, zSpec.cz, 0.7, hd * 2 + 0.8, wallTex, zSpec.accentNum, true);
     }
-
-    // South (+Z) low cutaway curb
     if (op.S) {
       const segW = hw - gapHalf;
       addWallSegment(zSpec.cx - gapHalf - segW / 2, zSpec.cz + hd + 0.25, segW, 0.5, wallTex, zSpec.accentNum, false);
@@ -932,8 +1242,6 @@ export function createFixedLabWorld(zeroDepth: number): FixedMapLayout {
     } else {
       addWallSegment(zSpec.cx, zSpec.cz + hd + 0.25, hw * 2 + 0.6, 0.5, wallTex, zSpec.accentNum, false);
     }
-
-    // East (+X) low cutaway curb
     if (op.E) {
       const segD = hd - gapHalf;
       addWallSegment(zSpec.cx + hw + 0.25, zSpec.cz - gapHalf - segD / 2, 0.5, segD, wallTex, zSpec.accentNum, false);
@@ -942,7 +1250,6 @@ export function createFixedLabWorld(zeroDepth: number): FixedMapLayout {
       addWallSegment(zSpec.cx + hw + 0.25, zSpec.cz, 0.5, hd * 2 + 0.6, wallTex, zSpec.accentNum, false);
     }
 
-    // Tactical voxel cover pillars inside each sector (2 symmetric pillars per room, clear of bridges!)
     const pillarOffsets =
       zSpec.id === 'boss'
         ? [
@@ -956,21 +1263,17 @@ export function createFixedLabWorld(zeroDepth: number): FixedMapLayout {
     for (const po of pillarOffsets) {
       const px = zSpec.cx + po.ox;
       const pz = zSpec.cz + po.oz;
-      const body = makeBox(1.9, 2.2, 1.9, 0x223342);
-      body.position.set(px, 1.1, pz);
-      const band = makeBox(2.02, 0.24, 2.02, zSpec.accentNum, {
-        emissive: zSpec.accentNum,
-        emissiveIntensity: 1.0,
-      });
-      band.position.set(px, 1.75, pz);
-      const cap = makeBox(2.05, 0.22, 2.05, 0xeab308, { emissive: 0xca8a04, emissiveIntensity: 0.45 });
-      cap.position.set(px, 2.3, pz);
+      const body = makeBox(1.85, 2.15, 1.85, 0x223342);
+      body.position.set(px, 1.08, pz);
+      const band = makeBox(1.98, 0.24, 1.98, zSpec.accentNum, { emissive: zSpec.accentNum, emissiveIntensity: 1.0 });
+      band.position.set(px, 1.72, pz);
+      const cap = makeBox(2.0, 0.22, 2.0, 0xeab308, { emissive: 0xca8a04, emissiveIntensity: 0.45 });
+      cap.position.set(px, 2.25, pz);
       group.add(body, band, cap);
-      obstacles.push({ x: px, z: pz, halfW: 1.05, halfD: 1.05 });
+      obstacles.push({ x: px, z: pz, halfW: 1.02, halfD: 1.02 });
     }
   }
 
-  // Build the 5 glowing connecting corridors (bridges) with LED signboards!
   const bridges: {
     cx: number;
     cz: number;
@@ -997,9 +1300,7 @@ export function createFixedLabWorld(zeroDepth: number): FixedMapLayout {
     strip.rotation.x = -Math.PI / 2;
     strip.position.set(b.cx, 0.02, b.cz);
 
-    // Glowing side rails on bridges
     if (b.w < b.d) {
-      // East-West bridge -> rails on N/S
       const nRail = makeBox(b.w, 0.24, 0.24, b.colorNum, { emissive: b.colorNum, emissiveIntensity: 0.9 });
       nRail.position.set(b.cx, 0.14, b.cz - b.d / 2);
       const sRail = makeBox(b.w, 0.24, 0.24, b.colorNum, { emissive: b.colorNum, emissiveIntensity: 0.9 });
@@ -1013,7 +1314,6 @@ export function createFixedLabWorld(zeroDepth: number): FixedMapLayout {
       group.add(wRail, eRail);
     }
 
-    // Floating bridge sign strip on floor
     const signTex = createGateLedTexture(b.label, b.colorHex);
     const signPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(3.2, 0.8),

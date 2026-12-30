@@ -23,16 +23,24 @@ import {
 } from '../data/gameData';
 import { soundEngine } from '../audio/soundEngine';
 import {
+  type ArticulatedHeroRig,
   type PillarObstacle,
   type VoxelEnemyRig,
-  type VoxelHeroRig,
   type WalkableRect,
+  attachWeaponToHeroRig,
+  createAegisShieldMesh,
+  createBlackHoleMesh,
+  createBreakableCrateMesh,
   createEnemyVoxelRig,
   createFixedLabWorld,
+  createHeroAfterimageMesh,
   createHeroVoxelRig,
   createLootBeam,
+  createMeteorMesh,
+  createMissileMesh,
   createNpcCryoPod,
   createPetVoxelMesh,
+  createPhantomSwordMesh,
   createTreasureChestMesh,
   createZeroWarpGate,
   getAnimeSlashTexture,
@@ -57,6 +65,13 @@ export interface MinimapData {
   zeroGatePos: { x: number; z: number } | null;
 }
 
+export interface ActiveSkillBadge {
+  id: string;
+  icon: string;
+  name: string;
+  level: number;
+}
+
 export interface HudSnapshot {
   timeRemaining: number;
   maxTime: number;
@@ -72,15 +87,20 @@ export interface HudSnapshot {
   xp: number;
   xpNeeded: number;
   level: number;
+  comboCount: number;
+  comboRank: string;
   timeStopActive: boolean;
   timeStopGauge: number;
   unfreezeChargePct: number;
   dashCdRatio: number;
-  tacticalCdSec: number;
+  skill1CdSec: number;
+  skill2CdSec: number;
+  skill3CdSec: number;
   manualAim: boolean;
   equippedWeapon: GearItem;
   equippedArmor: GearItem | null;
   equippedPet: GearItem | null;
+  activeSkills: ActiveSkillBadge[];
   npcRescued: boolean;
   frozenCount: number;
   bossName: string | null;
@@ -106,6 +126,17 @@ export interface EngineCallbacks {
   onRunOver: (summary: RunSummary) => void;
 }
 
+type HeroAnimKind =
+  | 'none'
+  | 'slash1'
+  | 'slash2'
+  | 'slash3'
+  | 'shoot'
+  | 'iaido'
+  | 'whirlwind'
+  | 'leap_slam'
+  | 'cast_overdrive';
+
 interface EnemyEntity {
   id: number;
   kind: 'striker' | 'crusher' | 'sniper' | 'carrier' | 'goldbot' | 'boss';
@@ -127,7 +158,9 @@ interface EnemyEntity {
   bossPhaseIdx: number;
   bleedStacks: number;
   bleedTimer: number;
+  chillTimer: number;
   hitFlash: number;
+  staggerTilt: number;
   scoreValue: number;
   goldValue: number;
   timeValue: number;
@@ -167,11 +200,12 @@ interface DangerTelegraph {
 }
 
 interface PlayerProjectile3D {
-  mesh: THREE.Mesh;
+  mesh: THREE.Object3D;
   x: number;
   y: number;
   z: number;
   vx: number;
+  vy: number;
   vz: number;
   damage: number;
   radius: number;
@@ -180,6 +214,48 @@ interface PlayerProjectile3D {
   hitIds: Set<number>;
   pierce: boolean;
   homing: boolean;
+  aoeRadius: number;
+  color: number;
+}
+
+interface FallingStrike3D {
+  mesh: THREE.Object3D;
+  x: number;
+  y: number;
+  z: number;
+  fallSpeed: number;
+  damage: number;
+  radius: number;
+  color: number;
+  label: string;
+}
+
+interface BlackHole3D {
+  mesh: THREE.Group;
+  x: number;
+  z: number;
+  radius: number;
+  life: number;
+  tickTimer: number;
+  damage: number;
+}
+
+interface PhantomClone3D {
+  mesh: THREE.Group;
+  x: number;
+  z: number;
+  yaw: number;
+  life: number;
+  attackTimer: number;
+  damage: number;
+  color: number;
+}
+
+interface BreakableCrate3D {
+  mesh: THREE.Group;
+  x: number;
+  z: number;
+  hp: number;
 }
 
 interface TreasureChest3D {
@@ -244,6 +320,7 @@ interface TransientFx {
   maxLife: number;
   expandRate?: number;
   spinZ?: number;
+  riseSpeed?: number;
 }
 
 interface FloatingTextItem {
@@ -274,7 +351,7 @@ export class ZeroSecond3DEngine {
   private worldGroup: THREE.Group | null = null;
   private walkableRects: WalkableRect[] = [];
   private obstacles: PillarObstacle[] = [];
-  private heroRig: VoxelHeroRig | null = null;
+  private heroRig: ArticulatedHeroRig | null = null;
 
   private rafId = 0;
   private lastFrameTime = 0;
@@ -297,30 +374,50 @@ export class ZeroSecond3DEngine {
   private shakeTimer = 0;
   private shakeStrength = 0;
 
-  // Spatial & movement
+  // Spatial, movement & Procedural 3D Animation State Machine
   private px = 3.5;
   private pz = 4.2;
   private facing = -Math.PI * 0.75;
-  private facingScreenLeft = false;
+  private visualYaw = Math.PI * 1.25;
   private walkCycle = 0;
-  private swingAnim = 0;
+  private stepDustCooldown = 0;
+  private heroAnim: HeroAnimKind = 'none';
+  private heroAnimTimer = 0;
+  private heroAnimDuration = 0.25;
+  private whirlwindTickTimer = 0;
+  private shootHandToggle = false;
 
-  // Pure Time-Is-Health + Guard system
+  // Pure Time-Is-Health + Guard
   private guard = 3;
   private maxGuard = 3;
   private invulnTimer = 0;
   private dashTimer = 0;
   private dashCooldown = 0;
-  private dashMaxCooldown = 1.25;
+  private dashMaxCooldown = 1.2;
   private dashDirX = -0.707;
   private dashDirZ = -0.707;
   private afterimageTimer = 0;
 
+  // Combat & 3 Active Skills + Combo Rank
   private attackTimer = 0;
   private petAttackTimer = 0;
   private petGoldTimer = 4.0;
-  private tacticalCd = 0;
+  private skill1Cd = 0;
+  private skill2Cd = 0;
+  private skill3Cd = 0;
   private comboStep = 0;
+  private comboCount = 0;
+  private maxCombo = 0;
+  private comboResetTimer = 0;
+
+  // Auto-Triggering 3D Skill Module Timers
+  private swordHitCooldowns = new Map<number, number>();
+  private lightningTimer = 1.2;
+  private missileTimer = 1.6;
+  private blackHoleTimer = 3.0;
+  private meteorTimer = 2.0;
+  private cryoNovaTimer = 2.2;
+  private midasLaserTimer = 2.4;
 
   // Manual vs Auto aim
   private manualAim = false;
@@ -329,12 +426,12 @@ export class ZeroSecond3DEngine {
   private raycaster = new THREE.Raycaster();
   private groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
-  // Core Time Stop & Unfreeze Burst state
+  // Core Time Stop & Unfreeze Burst
   private timeRemaining = 30.0;
   private maxTime = 30.0;
   private timeStopActive = false;
   private timeStopGauge = 100;
-  private unfreezeCharge = 0; // 0..100 built up during Time Stop by dashing / grazing bullets!
+  private unfreezeCharge = 0;
   private timeDamageHits = 0;
 
   // Map & progression
@@ -348,7 +445,7 @@ export class ZeroSecond3DEngine {
   private score = 0;
   private level = 1;
   private xp = 0;
-  private xpNeeded = 32;
+  private xpNeeded = 28;
   private collectedChips: string[] = [];
   private chipCounts: Record<string, number> = {};
   private rerollCountThisLevel = 0;
@@ -360,6 +457,10 @@ export class ZeroSecond3DEngine {
   private enemyBullets: EnemyBullet3D[] = [];
   private telegraphs: DangerTelegraph[] = [];
   private playerProjectiles: PlayerProjectile3D[] = [];
+  private fallingStrikes: FallingStrike3D[] = [];
+  private blackHoles: BlackHole3D[] = [];
+  private clones: PhantomClone3D[] = [];
+  private crates: BreakableCrate3D[] = [];
   private chests: TreasureChest3D[] = [];
   private npcPod: NpcPod3D | null = null;
   private zeroGate: ZeroGate3D | null = null;
@@ -407,10 +508,10 @@ export class ZeroSecond3DEngine {
     this.overlayLayer.className = 'world-overlay-layer';
     container.appendChild(this.overlayLayer);
 
-    this.hemiLight = new THREE.HemisphereLight(0xcffafe, 0x1e293b, 1.38);
+    this.hemiLight = new THREE.HemisphereLight(0xcffafe, 0x1e293b, 1.42);
     this.scene.add(this.hemiLight);
 
-    this.dirLight = new THREE.DirectionalLight(0xfffbeb, 1.48);
+    this.dirLight = new THREE.DirectionalLight(0xfffbeb, 1.55);
     this.dirLight.position.set(16, 28, 18);
     this.dirLight.castShadow = true;
     this.dirLight.shadow.mapSize.set(1024, 1024);
@@ -423,26 +524,19 @@ export class ZeroSecond3DEngine {
     this.scene.add(this.dirLight);
     this.scene.add(this.dirLight.target);
 
-    this.heroLight = new THREE.PointLight(0x22d3ee, 2.2, 16);
+    this.heroLight = new THREE.PointLight(0x22d3ee, 2.4, 16);
     this.heroLight.position.set(0, 3, 0);
     this.scene.add(this.heroLight);
 
-    // Manual aim ground crosshair ring
     this.aimReticle = new THREE.Mesh(
       new THREE.RingGeometry(0.55, 0.78, 20),
-      new THREE.MeshBasicMaterial({
-        color: 0xfacc15,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.9,
-      })
+      new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide, transparent: true, opacity: 0.9 })
     );
     this.aimReticle.rotation.x = -Math.PI / 2;
     this.aimReticle.position.y = 0.08;
     this.aimReticle.visible = false;
     this.scene.add(this.aimReticle);
 
-    // Preview background world
     const preview = createFixedLabWorld(0);
     this.worldGroup = preview.group;
     this.walkableRects = preview.walkableRects;
@@ -477,7 +571,11 @@ export class ZeroSecond3DEngine {
         e.preventDefault();
         this.triggerDash();
       } else if (e.code === 'KeyJ' || e.code === 'Digit1') {
-        this.triggerTacticalSkill();
+        this.triggerSkill(1);
+      } else if (e.code === 'KeyK' || e.code === 'Digit2') {
+        this.triggerSkill(2);
+      } else if (e.code === 'KeyL' || e.code === 'Digit3') {
+        this.triggerSkill(3);
       } else if (e.code === 'KeyM') {
         this.toggleManualAim();
       } else if (e.code === 'KeyE') {
@@ -524,9 +622,9 @@ export class ZeroSecond3DEngine {
       this.manualAimWorldX = this.px + Math.cos(this.facing) * 5;
       this.manualAimWorldZ = this.pz + Math.sin(this.facing) * 5;
       this.aimReticle.position.set(this.manualAimWorldX, 0.08, this.manualAimWorldZ);
-      this.showBanner('已切換「手動瞄準」（點擊／滑鼠指向鎖定方向）', 1.7);
+      this.showBanner('已切換「手動瞄準」（點擊／滑鼠指向鎖定）', 1.6);
     } else {
-      this.showBanner('已切換「自動索敵」', 1.3);
+      this.showBanner('已切換「自動索敵」', 1.2);
     }
     this.emitHud();
   }
@@ -536,11 +634,7 @@ export class ZeroSecond3DEngine {
     this.frozenCount = vault.frozenGear.length;
   }
 
-  public startNewRun(
-    avatarId: AvatarId,
-    profile: PlayerProfile | null,
-    vault: PlayerVault
-  ): void {
+  public startNewRun(avatarId: AvatarId, profile: PlayerProfile | null, vault: PlayerVault): void {
     this.avatar = getAvatarById(avatarId);
     this.metaLevels = {
       maxTimeLevel: profile?.maxTimeLevel || 0,
@@ -553,7 +647,6 @@ export class ZeroSecond3DEngine {
     this.npcRescuedThisRun = false;
     this.frozenCount = vault.frozenGear.length;
 
-    // Equip Permanent Gear from Base Vault across any Avatar without re-leveling!
     const permWeapon = vault.permanentGear.find((g) => g.uid === vault.equippedWeaponId && g.slot === 'weapon');
     const permArmor = vault.permanentGear.find((g) => g.uid === vault.equippedArmorId && g.slot === 'armor') || null;
     const permPet = vault.permanentGear.find((g) => g.uid === vault.equippedPetId && g.slot === 'pet') || null;
@@ -568,8 +661,12 @@ export class ZeroSecond3DEngine {
     this.invulnTimer = 0.9;
     this.dashTimer = 0;
     this.dashCooldown = 0;
-    this.dashMaxCooldown = this.avatar.id === 'sakura' ? 1.0 : 1.25;
-    this.tacticalCd = 0;
+    this.dashMaxCooldown = this.avatar.id === 'sakura' ? 0.95 : 1.18;
+    this.skill1Cd = 0;
+    this.skill2Cd = 0;
+    this.skill3Cd = 0;
+    this.heroAnim = 'none';
+    this.heroAnimTimer = 0;
 
     this.maxTime = 30.0 + this.metaLevels.maxTimeLevel * 2.0;
     this.timeRemaining = this.maxTime;
@@ -585,7 +682,10 @@ export class ZeroSecond3DEngine {
     this.score = 0;
     this.level = 1;
     this.xp = 0;
-    this.xpNeeded = 32;
+    this.xpNeeded = 28;
+    this.comboCount = 0;
+    this.maxCombo = 0;
+    this.comboResetTimer = 0;
     this.collectedChips = [];
     this.chipCounts = {};
 
@@ -603,8 +703,7 @@ export class ZeroSecond3DEngine {
     this.modalLock = false;
 
     this.loadFixedWorldLayer(0);
-    const permNotice = permWeapon || permArmor || permPet ? '（已攜帶永久神裝出擊！）' : '';
-    this.showBanner(`30.0 秒倒數開始！時停無耗衝刺繞背→解凍爆發${permNotice}`, 2.5);
+    this.showBanner(`3 招主動連技＋時停零耗衝刺解凍爆發・出擊！`, 2.2);
     this.emitHud();
   }
 
@@ -622,52 +721,70 @@ export class ZeroSecond3DEngine {
     this.obstacles = built.obstacles;
     this.scene.add(this.worldGroup);
 
-    // Spawn at Center Sector (LV.1 實驗室外廳)
     this.px = 3.2;
     this.pz = 4.2;
     this.facing = -Math.PI * 0.75;
+    this.visualYaw = Math.PI / 2 - this.facing;
     this.currentZone = MAP_ZONES[0];
     this.invulnTimer = 1.0;
-    if (this.heroRig) this.heroRig.root.position.set(this.px, 0, this.pz);
+    if (this.heroRig) {
+      this.heroRig.root.position.set(this.px, 0, this.pz);
+      this.heroRig.bodyYaw.rotation.y = this.visualYaw;
+    }
     this.updateCamera(0.016, true);
 
-    // Populate all 5 fixed sectors strategically!
     this.populateAllZones();
     this.spawnFixedChests();
-    if (!this.npcRescued) {
-      this.spawnNpcCryoPod();
-    }
+    this.spawnBreakableCrates();
+    if (!this.npcRescued) this.spawnNpcCryoPod();
   }
 
   private populateAllZones(): void {
-    // Zone 1: LV.1 Center (gentle fast-leveling warmup)
+    // Zone 1: LV.1 Center
     this.spawnEnemyInZone('striker', 'center', 1, -4.5, -2.5);
     this.spawnEnemyInZone('striker', 'center', 1, 1.5, -5.0);
     this.spawnEnemyInZone('striker', 'center', 1, -5.2, 3.2);
     this.spawnEnemyInZone('sniper', 'center', 1, 5.5, -4.2);
 
-    // Zone 2: LV.3 West Armory Wing (Weapon chests + NPC rescue guard)
+    // Zone 2: LV.3 West Armory
     this.spawnEnemyInZone('striker', 'west', 3, -21, 3.5);
     this.spawnEnemyInZone('sniper', 'west', 3, -27, -3.5);
     this.spawnEnemyInZone('crusher', 'west', 3, -24, 1.2);
     this.spawnEnemyInZone('striker', 'west', 3, -28, 4.5);
 
-    // Zone 3: LV.5 North Reactor Core (Bullet-hell Snipers & Carriers + big time drops)
+    // Zone 3: LV.5 North Reactor
     this.spawnEnemyInZone('sniper', 'north', 5, -4.2, -21);
     this.spawnEnemyInZone('sniper', 'north', 5, 4.5, -22);
     this.spawnEnemyInZone('carrier', 'north', 5, 0, -27);
     this.spawnEnemyInZone('crusher', 'north', 5, -2.5, -25);
 
-    // Zone 4: LV.7 East Gold Vault (High-tier Goldbots & Crushing guards — risk/reward!)
+    // Zone 4: LV.7 East Gold Vault
     this.spawnEnemyInZone('goldbot', 'east', 7, 22, -4.2);
     this.spawnEnemyInZone('goldbot', 'east', 7, 27, 4.0);
     this.spawnEnemyInZone('carrier', 'east', 7, 25, 0.5);
     this.spawnEnemyInZone('crusher', 'east', 7, 20, 3.0);
 
-    // Zone 5: LV.10 Boss Judgment Hall
+    // Zone 5: LV.10 Boss Hall
     this.spawnEnemyInZone('boss', 'boss', 10, -24, -25);
     this.spawnEnemyInZone('sniper', 'boss', 10, -29, -20);
     this.spawnEnemyInZone('sniper', 'boss', 10, -19, -28);
+  }
+
+  private spawnBreakableCrates(): void {
+    const spots = [
+      { x: 6.8, z: 6.8 },
+      { x: -7.2, z: 6.5 },
+      { x: -29.5, z: -6.5 },
+      { x: 6.5, z: -18.5 },
+      { x: 18.5, z: -6.5 },
+      { x: -18.2, z: -19.0 },
+    ];
+    for (const s of spots) {
+      const mesh = createBreakableCrateMesh();
+      mesh.position.set(s.x, 0, s.z);
+      this.scene.add(mesh);
+      this.crates.push({ mesh, x: s.x, z: s.z, hp: 2 });
+    }
   }
 
   private spawnFixedChests(): void {
@@ -689,29 +806,15 @@ export class ZeroSecond3DEngine {
       { id: 'c_lv7_1', zoneId: 'east', zoneLevel: 7, tier: 'legendary', slotBias: 'weapon', x: 30.2, z: -6.4, label: '👑 LV.7 傳說神兵箱' },
       { id: 'c_lv7_2', zoneId: 'east', zoneLevel: 7, tier: 'legendary', slotBias: 'pet', x: 30.0, z: 6.2, label: '👑 LV.7 傳說寵物金箱' },
     ];
-
     for (const d of defs) {
       const mesh = createTreasureChestMesh(d.tier);
       mesh.position.set(d.x, 0, d.z);
       this.scene.add(mesh);
-
       const labelEl = document.createElement('div');
       labelEl.className = `world-loot-tag chest-${d.tier}`;
       labelEl.textContent = d.label;
       this.overlayLayer.appendChild(labelEl);
-
-      this.chests.push({
-        id: d.id,
-        zoneId: d.zoneId,
-        zoneLevel: d.zoneLevel,
-        tier: d.tier,
-        slotBias: d.slotBias,
-        mesh,
-        x: d.x,
-        z: d.z,
-        opened: false,
-        labelEl,
-      });
+      this.chests.push({ ...d, mesh, opened: false, labelEl });
     }
   }
 
@@ -721,12 +824,10 @@ export class ZeroSecond3DEngine {
     const mesh = createNpcCryoPod();
     mesh.position.set(x, 0, z);
     this.scene.add(mesh);
-
     const labelEl = document.createElement('div');
     labelEl.className = 'world-npc-tag';
-    labelEl.textContent = '🆘 救援基地冷凍師・諾娃（解鎖永久裝備庫）';
+    labelEl.textContent = '🆘 救援冷凍師・諾娃（解鎖永久裝備庫）';
     this.overlayLayer.appendChild(labelEl);
-
     this.npcPod = { mesh, x, z, rescued: false, labelEl };
   }
 
@@ -737,7 +838,6 @@ export class ZeroSecond3DEngine {
     const mesh = createZeroWarpGate();
     mesh.position.set(x, 0, z);
     this.scene.add(mesh);
-
     const labelEl = document.createElement('button');
     labelEl.type = 'button';
     labelEl.className = 'world-portal-tag';
@@ -745,15 +845,12 @@ export class ZeroSecond3DEngine {
     labelEl.innerHTML = `<span style="color:#e879f9">🌌 ZERO 次元第 ${this.zeroDepth + 1} 層</span><small>高階掉寶率 UP・全寶箱重置</small>`;
     labelEl.addEventListener('click', () => this.enterZeroNextLayer());
     this.overlayLayer.appendChild(labelEl);
-
     this.zeroGate = { mesh, x, z: z + 1.4, labelEl };
   }
 
   public tryEnterZeroGate(): void {
     if (!this.zeroGate || this.modalLock) return;
-    if (Math.hypot(this.px - this.zeroGate.x, this.pz - this.zeroGate.z) <= 4.2) {
-      this.enterZeroNextLayer();
-    }
+    if (Math.hypot(this.px - this.zeroGate.x, this.pz - this.zeroGate.z) <= 4.2) this.enterZeroNextLayer();
   }
 
   public enterZeroNextLayer(): void {
@@ -762,39 +859,40 @@ export class ZeroSecond3DEngine {
     const nextDepth = this.zeroDepth + 1;
     this.timeRemaining = Math.min(99.9, this.timeRemaining + 12.0);
     this.loadFixedWorldLayer(nextDepth);
-    this.showBanner(`🌌 晉升 ZERO 次元第 ${nextDepth} 層！全區寶箱重置・傳說掉率激增 (+12.0s)`, 2.8);
+    this.rebuildOrbitModules();
+    this.showBanner(`🌌 晉升 ZERO 次元第 ${nextDepth} 層！全寶箱重置 (+12.0s)`, 2.6);
     this.emitHud();
   }
 
   public setPaused(paused: boolean): void {
-    if (!this.isPlaying) return;
-    this.isPaused = paused;
+    if (this.isPlaying) this.isPaused = paused;
   }
 
   public abortRun(): void {
-    if (!this.isPlaying) return;
-    this.finishRun('aborted');
+    if (this.isPlaying) this.finishRun('aborted');
   }
 
-  // ==================== AUTHENTIC ASCEND TO ZERO TIME STOP ====================
+  private playHeroAnim(kind: HeroAnimKind, duration: number): void {
+    this.heroAnim = kind;
+    this.heroAnimTimer = duration;
+    this.heroAnimDuration = duration;
+  }
+
+  // ==================== TIME STOP & UNFREEZE BURST ====================
   public toggleTimeStop(): void {
     if (!this.isPlaying || this.isPaused || this.modalLock) return;
-    if (this.timeStopActive) {
-      this.endTimeStop();
-    } else if (this.timeStopGauge >= 14) {
-      this.beginTimeStop();
-    }
+    if (this.timeStopActive) this.endTimeStop();
+    else if (this.timeStopGauge >= 14) this.beginTimeStop();
   }
 
   private beginTimeStop(): void {
     this.timeStopActive = true;
-    this.unfreezeCharge = 25; // Baseline ready charge!
-    this.dashCooldown = 0; // INSTANT FREE DASHES IN TIME STOP!
+    this.unfreezeCharge = 25;
+    this.dashCooldown = 0;
     soundEngine.play('timeStop');
     this.applyChronoLighting(true);
     this.spawnRingFx(this.px, this.pz, 0xfacc15, 16, 0.48);
 
-    // Freeze enemies visually + reveal pink backstab flank arcs!
     for (const e of this.enemies) {
       e.rig.backstabArc.visible = true;
       e.rig.materials.forEach((m) => {
@@ -803,16 +901,13 @@ export class ZeroSecond3DEngine {
         m.emissiveIntensity = 0.36;
       });
     }
-    // Turn frozen enemy bullets icy cyan-gold
     for (const b of this.enemyBullets) {
       (b.mesh.material as THREE.MeshBasicMaterial).color.setHex(0x7dd3fc);
     }
-
-    this.showBanner('⏸ TIME FROZEN — 零耗衝刺繞背 / 開寶箱 / 撿球，解除瞬間爆發！', 2.0);
+    this.showBanner('⏸ TIME FROZEN — 零耗連衝繞背 / 開寶箱，解除瞬間爆發！', 1.8);
     this.emitHud();
   }
 
-  // THE ICONIC MOMENT: UNFREEZING TIME IMMEDIATELY UNLEASHES AVATAR BURST SKILL + ANIME CUT-IN!
   private endTimeStop(): void {
     if (!this.timeStopActive) return;
     this.timeStopActive = false;
@@ -831,7 +926,11 @@ export class ZeroSecond3DEngine {
       (b.mesh.material as THREE.MeshBasicMaterial).color.setHex(0xfb7185);
     }
 
-    // Trigger Anime Cut-In Portrait Banner!
+    // Spawn Chrono Clone on Unfreeze if player owns Chrono Clone skill!
+    if ((this.chipCounts.chrono_clone || 0) > 0) {
+      this.spawnPhantomClone(this.px, this.pz);
+    }
+
     this.callbacks.onCutIn({
       avatarId: this.avatar.id,
       portraitUrl: this.avatar.portraitUrl,
@@ -848,115 +947,86 @@ export class ZeroSecond3DEngine {
   private executeAvatarUnfreezeBurst(): void {
     soundEngine.play('heavySlam');
     const chargeMult = 1 + (this.unfreezeCharge / 100) * 0.85;
-    const novaChip = this.chipCounts.chrono_nova || 0;
+    const stopChip = this.chipCounts.stop_duration || 0;
     const gearBurstBonus = this.getTotalAffix('unfreezeBurstPct');
-    const burstScale = chargeMult * (1 + novaChip * 0.45 + gearBurstBonus);
-    const radiusScale = 1 + novaChip * 0.25;
+    const burstScale = chargeMult * (1 + stopChip * 0.4 + gearBurstBonus);
     const baseDmg = this.getEffectiveWeaponDamage();
 
-    // Auto-face nearest enemy for instant satisfying unfreeze counterattack!
     const nearest = this.findNearestEnemy(this.px, this.pz, 14);
-    if (nearest) {
-      this.facing = Math.atan2(nearest.z - this.pz, nearest.x - this.px);
-    }
+    if (nearest) this.facing = Math.atan2(nearest.z - this.pz, nearest.x - this.px);
 
     if (this.avatar.id === 'sakura') {
-      // 緋櫻武士：居合・一閃拔刀斬 (Huge crescent slash, BACKSTAB GUARANTEED CRIT + BLEED DETONATION!)
-      const range = 7.4 * radiusScale;
-      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, 0xf472b6, range * 1.9);
+      this.playHeroAnim('iaido', 0.48);
+      const range = 7.8;
+      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, 0xf472b6, range * 1.95);
       this.spawnAnimeSlashFx(this.px, this.pz, this.facing + 0.35, 0xfacc15, range * 1.65);
-      this.spawnRingFx(this.px, this.pz, 0xf472b6, range * 0.8, 0.38);
-      this.clearEnemyBulletsInRadius(this.px, this.pz, range * 0.85);
-
+      this.spawnRingFx(this.px, this.pz, 0xf472b6, range * 0.85, 0.38);
+      this.clearEnemyBulletsInRadius(this.px, this.pz, range * 0.9);
+      this.damageCratesInRadius(this.px, this.pz, range);
       for (const e of [...this.enemies]) {
-        const dist = Math.hypot(e.x - this.px, e.z - this.pz);
-        if (dist <= range + e.radius) {
+        if (Math.hypot(e.x - this.px, e.z - this.pz) <= range + e.radius) {
           const isBackstab = this.isBehindEnemy(e);
           e.bleedStacks = Math.min(25, e.bleedStacks + (isBackstab ? 6 : 3));
           const bleedDetonate = Math.round(e.bleedStacks * baseDmg * 0.55);
           e.bleedStacks = 0;
-          const totalDmg = Math.round(baseDmg * 3.1 * burstScale * (isBackstab ? 1.75 : 1.0) + bleedDetonate);
-          this.damageEnemy(e, totalDmg, true, 4.6, isBackstab ? `背擊拔刀 ${(totalDmg * 12).toLocaleString()}!` : '居合拔刀!');
+          const totalDmg = Math.round(baseDmg * 3.2 * burstScale * (isBackstab ? 1.75 : 1.0) + bleedDetonate);
+          this.damageEnemy(e, totalDmg, true, 4.8, isBackstab ? `背擊拔刀 ${(totalDmg * 12).toLocaleString()}!` : '居合拔刀!');
         }
       }
     } else if (this.avatar.id === 'chrono') {
-      // 時空行者：重力奇點裂破 (Pulls enemies, shatters ALL bullets & telegraphs, massive shockwave!)
-      const range = 8.4 * radiusScale;
+      this.playHeroAnim('leap_slam', 0.52);
+      const range = 8.6;
       this.spawnRingFx(this.px, this.pz, 0x22d3ee, range, 0.45);
       this.spawnRingFx(this.px, this.pz, 0xfacc15, range * 0.72, 0.35);
-      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, 0x22d3ee, range * 1.4);
+      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, 0x22d3ee, range * 1.45);
       this.clearEnemyBulletsInRadius(this.px, this.pz, range + 2.0);
       this.clearTelegraphsInRadius(this.px, this.pz, range + 1.5);
-
+      this.damageCratesInRadius(this.px, this.pz, range);
       for (const e of [...this.enemies]) {
         const dist = Math.hypot(e.x - this.px, e.z - this.pz);
         if (dist <= range + e.radius) {
           if (dist > 2.2) {
             const pull = Math.atan2(this.pz - e.z, this.px - e.x);
-            const moved = this.stepWithCollisions(e.x, e.z, Math.cos(pull) * 2.4, Math.sin(pull) * 2.4);
+            const moved = this.stepWithCollisions(e.x, e.z, Math.cos(pull) * 2.5, Math.sin(pull) * 2.5);
             e.x = moved.x;
             e.z = moved.z;
           }
-          const isBackstab = this.isBehindEnemy(e);
-          const dmg = Math.round(baseDmg * 3.0 * burstScale * (isBackstab ? 1.45 : 1.0));
-          this.damageEnemy(e, dmg, true, 2.5, '奇點裂破!');
+          this.damageEnemy(e, Math.round(baseDmg * 3.1 * burstScale), true, 2.5, '奇點裂破!');
         }
       }
     } else if (this.avatar.id === 'gilded') {
-      // 鎏金槍手：黃金時刻・全彈齊射 (12 homing golden bullets + 4 orbital bounty strikes!)
-      const range = 11.5 * radiusScale;
-      this.clearEnemyBulletsInRadius(this.px, this.pz, 5.5);
-      this.spawnRingFx(this.px, this.pz, 0xfacc15, 7.2, 0.4);
-      const dmgBullet = Math.round(baseDmg * 1.65 * burstScale);
+      this.playHeroAnim('whirlwind', 0.55);
+      this.clearEnemyBulletsInRadius(this.px, this.pz, 6.2);
+      this.spawnRingFx(this.px, this.pz, 0xfacc15, 7.5, 0.4);
+      const dmgBullet = Math.round(baseDmg * 1.7 * burstScale);
       for (let i = 0; i < 12; i += 1) {
-        const a = this.facing + ((i - 5.5) / 12) * Math.PI * 1.6;
-        this.spawnPlayerBullet(a, dmgBullet, 24, 0xfacc15, true, false, true);
+        const a = this.facing + ((i - 5.5) / 12) * Math.PI * 1.65;
+        this.spawnPlayerBullet(a, dmgBullet, 24, 0xfacc15, true, false, true, 0);
       }
       const targets = [...this.enemies]
-        .filter((e) => Math.hypot(e.x - this.px, e.z - this.pz) <= range)
+        .filter((e) => Math.hypot(e.x - this.px, e.z - this.pz) <= 12)
         .sort((a, b) => Math.hypot(a.x - this.px, a.z - this.pz) - Math.hypot(b.x - this.px, b.z - this.pz))
         .slice(0, 4);
-      const orbitalDmg = Math.round(baseDmg * 2.8 * burstScale);
       for (const t of targets) {
-        const pillar = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.9, 1.15, 16, 12),
-          new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.88 })
-        );
-        pillar.position.set(t.x, 8, t.z);
-        this.scene.add(pillar);
-        this.fxList.push({ mesh: pillar, life: 0.36, maxLife: 0.36 });
-        this.damageEnemy(t, orbitalDmg, true, 3.0, '黃金軌道砲!');
+        this.spawnSkyBeam(t.x, t.z, 0xfacc15, 1.0);
+        this.damageEnemy(t, Math.round(baseDmg * 2.8 * burstScale), true, 3.0, '黃金軌道砲!');
         this.spawnPickup(t.x + 0.4, t.z, 'gold', Math.round(14 * this.getGoldMultiplier()));
       }
     } else {
-      // 霓虹駭客：超頻點金駭入 (Chain emerald lightning + directly mines bonus Gold & Time Shards!)
-      const range = 9.8 * radiusScale;
-      this.clearEnemyBulletsInRadius(this.px, this.pz, 6.8);
+      this.playHeroAnim('cast_overdrive', 0.5);
+      const range = 10.2;
+      this.clearEnemyBulletsInRadius(this.px, this.pz, 7.0);
       this.spawnRingFx(this.px, this.pz, 0x34d399, range, 0.45);
+      this.damageCratesInRadius(this.px, this.pz, range);
       const targets = [...this.enemies]
         .filter((e) => Math.hypot(e.x - this.px, e.z - this.pz) <= range + e.radius)
         .slice(0, 8);
-      const hackDmg = Math.round(baseDmg * 2.75 * burstScale);
       for (const t of targets) {
         this.spawnLightningArc(this.px, this.pz, t.x, t.z, 0x34d399);
-        const isBackstab = this.isBehindEnemy(t);
-        this.damageEnemy(t, Math.round(hackDmg * (isBackstab ? 1.4 : 1)), true, 2.6, '點金駭入!');
-        // Hacker signature: mine bonus gold & chance for bonus time shard directly!
-        const minedGold = Math.round((12 + t.zoneLevel * 3) * this.getGoldMultiplier());
-        this.spawnPickup(t.x + 0.5, t.z, 'gold', minedGold);
-        if (Math.random() < 0.38) {
-          this.spawnPickup(t.x - 0.5, t.z, 'time', 1.2 * this.getTimeBonusMultiplier());
-        }
-      }
-    }
-
-    // Bonus bleed detonation if player owns Crimson Bleed chip
-    if ((this.chipCounts.crimson_bleed || 0) > 0 && this.avatar.id !== 'sakura') {
-      for (const e of [...this.enemies]) {
-        if (e.hp > 0 && e.bleedStacks > 0 && Math.hypot(e.x - this.px, e.z - this.pz) <= 10) {
-          const bDmg = Math.round(e.bleedStacks * baseDmg * 0.5);
-          e.bleedStacks = 0;
-          this.damageEnemy(e, bDmg, true, 1.5, '流血引爆!');
+        this.damageEnemy(t, Math.round(baseDmg * 2.85 * burstScale), true, 2.6, '點金駭入!');
+        this.spawnPickup(t.x + 0.5, t.z, 'gold', Math.round((14 + t.zoneLevel * 3) * this.getGoldMultiplier()));
+        if (Math.random() < 0.42) {
+          this.spawnPickup(t.x - 0.5, t.z, 'time', 1.3 * this.getTimeBonusMultiplier());
         }
       }
     }
@@ -966,18 +1036,16 @@ export class ZeroSecond3DEngine {
   }
 
   private isBehindEnemy(e: EnemyEntity): boolean {
-    const enemyLookX = Math.cos(e.facing);
-    const enemyLookZ = Math.sin(e.facing);
-    const toPlayerX = this.px - e.x;
-    const toPlayerZ = this.pz - e.z;
-    const len = Math.max(0.001, Math.hypot(toPlayerX, toPlayerZ));
-    const dot = (enemyLookX * toPlayerX + enemyLookZ * toPlayerZ) / len;
-    return dot < -0.15; // Player is in the back hemisphere of enemy!
+    const lx = Math.cos(e.facing);
+    const lz = Math.sin(e.facing);
+    const tx = this.px - e.x;
+    const tz = this.pz - e.z;
+    const len = Math.max(0.001, Math.hypot(tx, tz));
+    return (lx * tx + lz * tz) / len < -0.15;
   }
 
   public triggerDash(): void {
     if (!this.isPlaying || this.isPaused || this.modalLock) return;
-    // FREE ZERO-COOLDOWN DASH DURING TIME STOP!
     if (!this.timeStopActive && (this.dashCooldown > 0 || this.dashTimer > 0)) return;
     if (this.dashTimer > 0.04) return;
 
@@ -992,82 +1060,819 @@ export class ZeroSecond3DEngine {
       this.dashDirZ = Math.sin(this.facing);
     }
 
-    this.dashTimer = 0.16;
-    if (!this.timeStopActive) {
-      this.dashCooldown = this.dashMaxCooldown;
-    } else {
-      this.unfreezeCharge = Math.min(100, this.unfreezeCharge + 14);
+    if ((this.chipCounts.chrono_clone || 0) > 0 && !this.timeStopActive) {
+      this.spawnPhantomClone(this.px, this.pz);
     }
-    this.invulnTimer = Math.max(this.invulnTimer, 0.34);
+
+    this.dashTimer = 0.18;
+    if (!this.timeStopActive) this.dashCooldown = this.dashMaxCooldown;
+    else this.unfreezeCharge = Math.min(100, this.unfreezeCharge + 14);
+    this.invulnTimer = Math.max(this.invulnTimer, 0.36);
     soundEngine.play('dash');
-    this.spawnRingFx(this.px, this.pz, this.timeStopActive ? 0xfacc15 : this.avatar.accentColor, 2.2, 0.22);
+    this.spawnRingFx(this.px, this.pz, this.timeStopActive ? 0xfacc15 : this.avatar.accentColor, 2.4, 0.24);
   }
 
-  public triggerTacticalSkill(): void {
+  // ==================== 12 UNIQUE CHOREOGRAPHED AVATAR ACTIVE SKILLS (3 PER HERO!) ====================
+  public triggerSkill(slot: 1 | 2 | 3): void {
     if (!this.isPlaying || this.isPaused || this.modalLock) return;
-    // Authentic Ascend to ZERO rule: CANNOT attack during Time Stop!
     if (this.timeStopActive) {
-      this.showBanner('時停中無法攻擊！請衝刺繞背／開寶箱，解除瞬間自動爆發', 1.4);
+      this.showBanner('時停中專心免費連衝繞背／開寶箱，解除瞬間自動釋放終極爆發！', 1.4);
       return;
     }
-    if (this.tacticalCd > 0) return;
 
-    const cdMult = Math.pow(0.82, this.chipCounts.rapid_trigger || 0);
-    this.tacticalCd = this.avatar.tacticalSkill.cooldownSec * cdMult;
-    soundEngine.play('skill');
-
-    const aimAngle = this.resolveAimAngle(14);
-    this.facing = aimAngle;
-    const baseDmg = this.getEffectiveWeaponDamage();
-
-    if (this.avatar.id === 'chrono' || this.avatar.id === 'sakura') {
-      const isSakura = this.avatar.id === 'sakura';
-      const startX = this.px;
-      const startZ = this.pz;
-      const endPos = this.stepWithCollisions(
-        startX,
-        startZ,
-        Math.cos(this.facing) * 6.0,
-        Math.sin(this.facing) * 6.0
-      );
-      this.px = endPos.x;
-      this.pz = endPos.z;
-      this.invulnTimer = Math.max(this.invulnTimer, 0.32);
-
-      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, isSakura ? 0xf472b6 : 0x22d3ee, 7.6);
-      const dmg = Math.round(baseDmg * (isSakura ? 2.3 : 2.1));
-      for (const e of [...this.enemies]) {
-        if (this.pointToSegmentDist(e.x, e.z, startX, startZ, this.px, this.pz) <= e.radius + 1.8) {
-          if (isSakura) e.bleedStacks = Math.min(25, e.bleedStacks + 4);
-          this.applyHitToEnemy(e, dmg, true, 3.0, isSakura ? '櫻華連閃!' : '裂空閃斬!');
-        }
-      }
-      this.triggerHitstop(0.045);
-      this.triggerShake(0.16, 0.24);
-    } else if (this.avatar.id === 'gilded') {
-      const fanCount = 7 + (this.chipCounts.multi_shot || 0) * 2;
-      for (let i = 0; i < fanCount; i += 1) {
-        const spread = (i - (fanCount - 1) / 2) * 0.14;
-        this.spawnPlayerBullet(this.facing + spread, Math.round(baseDmg * 1.45), 23, 0xfacc15, true, true, false);
-      }
-      this.triggerShake(0.12, 0.16);
+    const cdMult = Math.pow(0.8, this.chipCounts.rapid_trigger || 0);
+    if (slot === 1) {
+      if (this.skill1Cd > 0) return;
+      this.skill1Cd = this.avatar.skill1.cooldownSec * cdMult;
+      this.executeSkill1();
+    } else if (slot === 2) {
+      if (this.skill2Cd > 0) return;
+      this.skill2Cd = this.avatar.skill2.cooldownSec * cdMult;
+      this.executeSkill2();
     } else {
-      // Hacker Viral Surge
-      this.spawnRingFx(this.px, this.pz, 0x34d399, 6.8, 0.35);
-      const targets = [...this.enemies]
-        .filter((e) => Math.hypot(e.x - this.px, e.z - this.pz) <= 7.8)
-        .slice(0, 6);
-      for (const t of targets) {
-        this.spawnLightningArc(this.px, this.pz, t.x, t.z, 0x34d399);
-        this.applyHitToEnemy(t, Math.round(baseDmg * 2.0), true, 2.0, '病毒超頻!');
-        this.spawnPickup(t.x, t.z, 'gold', Math.round(8 * this.getGoldMultiplier()));
-      }
-      this.triggerShake(0.14, 0.18);
+      if (this.skill3Cd > 0) return;
+      this.skill3Cd = this.avatar.skill3.cooldownSec * cdMult;
+      this.executeSkill3();
     }
     this.emitHud();
   }
 
-  // ==================== GEAR LOOT DECISIONS (EQUIP / FREEZE TO BASE / SALVAGE) ====================
+  // Skill 1: High-Mobility Strike / Blink / Slide with Iaido / Dash choreography!
+  private executeSkill1(): void {
+    soundEngine.play('skill');
+    this.facing = this.resolveAimAngle(15);
+    this.visualYaw = Math.PI / 2 - this.facing;
+    const baseDmg = this.getEffectiveWeaponDamage();
+
+    if (this.avatar.id === 'chrono' || this.avatar.id === 'sakura' || this.avatar.id === 'hacker') {
+      const isSakura = this.avatar.id === 'sakura';
+      const isHacker = this.avatar.id === 'hacker';
+      this.playHeroAnim('iaido', 0.42);
+
+      const startX = this.px;
+      const startZ = this.pz;
+      const dashDist = isSakura ? 7.2 : 6.4;
+      const endPos = this.stepWithCollisions(
+        startX,
+        startZ,
+        Math.cos(this.facing) * dashDist,
+        Math.sin(this.facing) * dashDist
+      );
+
+      // Leave 3 crisp 3D holographic voxel afterimages along the blink path!
+      for (let g = 0; g < 3; g += 1) {
+        const t = g / 3;
+        this.spawnAfterimageAt(
+          startX + (endPos.x - startX) * t,
+          startZ + (endPos.z - startZ) * t,
+          this.visualYaw,
+          this.avatar.accentColor,
+          0.35
+        );
+      }
+
+      this.px = endPos.x;
+      this.pz = endPos.z;
+      this.invulnTimer = Math.max(this.invulnTimer, 0.36);
+
+      if (isHacker) {
+        this.spawnRingFx(startX, startZ, 0x34d399, 4.2, 0.34);
+        this.spawnRingFx(this.px, this.pz, 0x34d399, 5.2, 0.38);
+        this.spawnLightningArc(startX, startZ, this.px, this.pz, 0x34d399);
+        this.damageCratesInRadius(this.px, this.pz, 5.0);
+        for (const e of [...this.enemies]) {
+          const hitEnd = Math.hypot(e.x - this.px, e.z - this.pz) <= 5.2 + e.radius;
+          const hitLine = this.pointToSegmentDist(e.x, e.z, startX, startZ, this.px, this.pz) <= e.radius + 1.8;
+          if (hitEnd || hitLine) {
+            this.applyHitToEnemy(e, Math.round(baseDmg * 2.25), true, 2.8, '代碼瞬駭!');
+            this.spawnPickup(e.x, e.z, 'gold', Math.round(8 * this.getGoldMultiplier()));
+          }
+        }
+      } else {
+        this.spawnAnimeSlashFx(this.px, this.pz, this.facing, this.avatar.accentColor, isSakura ? 8.6 : 7.6);
+        this.spawnLightningArc(startX, startZ, this.px, this.pz, this.avatar.accentColor);
+        this.damageCratesInRadius(this.px, this.pz, 4.5);
+        for (const e of [...this.enemies]) {
+          if (this.pointToSegmentDist(e.x, e.z, startX, startZ, this.px, this.pz) <= e.radius + 2.1) {
+            if (isSakura) e.bleedStacks = Math.min(25, e.bleedStacks + 4);
+            this.applyHitToEnemy(e, Math.round(baseDmg * (isSakura ? 2.55 : 2.3)), true, 3.2, isSakura ? '緋櫻居合!' : '裂空閃斬!');
+          }
+        }
+      }
+      this.triggerHitstop(0.05);
+      this.triggerShake(0.18, 0.25);
+    } else {
+      // Gilded Gunslinger: Tactical Slide + 9-Bullet Armor-Piercing Fan!
+      this.playHeroAnim('shoot', 0.36);
+      const slideBack = this.stepWithCollisions(
+        this.px,
+        this.pz,
+        -Math.cos(this.facing) * 3.2,
+        -Math.sin(this.facing) * 3.2
+      );
+      this.spawnAfterimageAt(this.px, this.pz, this.visualYaw, 0xfacc15, 0.3);
+      this.px = slideBack.x;
+      this.pz = slideBack.z;
+      for (let i = 0; i < 9; i += 1) {
+        const spread = (i - 4) * 0.12;
+        this.spawnPlayerBullet(this.facing + spread, Math.round(baseDmg * 1.55), 25, 0xfacc15, true, true, false, 0);
+      }
+      this.triggerShake(0.14, 0.2);
+    }
+  }
+
+  // Skill 2: Airborne 360° Spinning Whirlwind / Bullet Storm / EMP Matrix!
+  private executeSkill2(): void {
+    soundEngine.play('heavySlam');
+    const baseDmg = this.getEffectiveWeaponDamage();
+    this.whirlwindTickTimer = 0;
+
+    if (this.avatar.id === 'chrono' || this.avatar.id === 'sakura') {
+      this.playHeroAnim('whirlwind', 0.72);
+      const col = this.avatar.accentColor;
+      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, col, 9.6);
+      this.spawnAnimeSlashFx(this.px, this.pz, this.facing + Math.PI, 0xfacc15, 8.8);
+      this.spawnRingFx(this.px, this.pz, col, 6.2, 0.45);
+      this.clearEnemyBulletsInRadius(this.px, this.pz, 5.8);
+      this.damageCratesInRadius(this.px, this.pz, 6.2);
+      for (const e of [...this.enemies]) {
+        if (Math.hypot(e.x - this.px, e.z - this.pz) <= 6.2 + e.radius) {
+          if (this.avatar.id === 'sakura') e.bleedStacks = Math.min(25, e.bleedStacks + 4);
+          this.applyHitToEnemy(
+            e,
+            Math.round(baseDmg * 2.4),
+            true,
+            3.4,
+            this.avatar.id === 'sakura' ? '千櫻龍捲!' : '時空旋風!'
+          );
+        }
+      }
+      this.triggerShake(0.22, 0.28);
+    } else if (this.avatar.id === 'gilded') {
+      // 360° Spinning Bullet Storm!
+      this.playHeroAnim('whirlwind', 0.7);
+      this.spawnRingFx(this.px, this.pz, 0xfacc15, 6.0, 0.4);
+      for (let i = 0; i < 18; i += 1) {
+        const a = (i / 18) * Math.PI * 2;
+        this.spawnPlayerBullet(a, Math.round(baseDmg * 1.45), 22, 0xfacc15, i % 2 === 0, false, true, 1.5);
+      }
+      this.triggerShake(0.2, 0.25);
+    } else {
+      // Hacker EMP Viral Matrix Field!
+      this.playHeroAnim('cast_overdrive', 0.58);
+      this.spawnRingFx(this.px, this.pz, 0x34d399, 8.4, 0.5);
+      this.clearEnemyBulletsInRadius(this.px, this.pz, 8.2);
+      this.damageCratesInRadius(this.px, this.pz, 8.2);
+      const targets = [...this.enemies].filter((e) => Math.hypot(e.x - this.px, e.z - this.pz) <= 8.6 + e.radius);
+      for (const t of targets) {
+        this.spawnLightningArc(this.px, this.pz, t.x, t.z, 0x34d399);
+        t.chillTimer = Math.max(t.chillTimer, 2.6);
+        this.applyHitToEnemy(t, Math.round(baseDmg * 2.5), true, 2.2, '病毒矩陣!');
+      }
+      this.triggerShake(0.2, 0.26);
+    }
+  }
+
+  // Skill 3: Ultimate Overdrive (Leaping Sword Rain / Judgement Dimension Cuts / Orbital Lasers / Jackpot Storm!)
+  private executeSkill3(): void {
+    soundEngine.play('boss');
+    const baseDmg = this.getEffectiveWeaponDamage();
+
+    // Flash Dramatic Cut-In on Skill 3 Ultimate too!
+    this.callbacks.onCutIn({
+      avatarId: this.avatar.id,
+      portraitUrl: this.avatar.portraitUrl,
+      accentHex: this.avatar.accentHex,
+      skillLabel: `OVERDRIVE・${this.avatar.skill3.name}`,
+      quote: `「${this.avatar.skill3.name}——全面釋放！」`,
+    });
+
+    if (this.avatar.id === 'chrono') {
+      // Leaping high to summon 14 giant falling 3D Light Swords!
+      this.playHeroAnim('leap_slam', 0.65);
+      this.spawnRingFx(this.px, this.pz, 0x22d3ee, 9.5, 0.55);
+      const nearby = [...this.enemies].filter((e) => Math.hypot(e.x - this.px, e.z - this.pz) <= 13);
+      for (let i = 0; i < 14; i += 1) {
+        const t = nearby[i % Math.max(1, nearby.length)];
+        const tx = t ? t.x + (Math.random() - 0.5) * 2.2 : this.px + (Math.random() - 0.5) * 11;
+        const tz = t ? t.z + (Math.random() - 0.5) * 2.2 : this.pz + (Math.random() - 0.5) * 11;
+        const sword = createPhantomSwordMesh(i % 2 === 0 ? 0x22d3ee : 0xfacc15);
+        sword.scale.set(1.5, 1.5, 1.8);
+        sword.rotation.x = Math.PI / 2;
+        sword.position.set(tx, 14 + i * 1.1, tz);
+        this.scene.add(sword);
+        this.fallingStrikes.push({
+          mesh: sword,
+          x: tx,
+          y: 14 + i * 1.1,
+          z: tz,
+          fallSpeed: 36,
+          damage: Math.round(baseDmg * 2.4),
+          radius: 3.1,
+          color: 0x22d3ee,
+          label: '穹頂劍雨!',
+        });
+      }
+    } else if (this.avatar.id === 'sakura') {
+      // Judgement Dimension Cut: 8 crisscrossing spatial slash beams across the entire area!
+      this.playHeroAnim('leap_slam', 0.65);
+      const range = 10.5;
+      this.clearEnemyBulletsInRadius(this.px, this.pz, range);
+      this.damageCratesInRadius(this.px, this.pz, range);
+      for (let i = 0; i < 8; i += 1) {
+        const a = (i / 8) * Math.PI;
+        const cx = this.px + (Math.random() - 0.5) * 4.5;
+        const cz = this.pz + (Math.random() - 0.5) * 4.5;
+        this.spawnLightningArc(cx - Math.cos(a) * 8, cz - Math.sin(a) * 8, cx + Math.cos(a) * 8, cz + Math.sin(a) * 8, i % 2 === 0 ? 0xf472b6 : 0xfacc15);
+      }
+      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, 0xf472b6, 15.0);
+      this.spawnAnimeSlashFx(this.px, this.pz, this.facing + Math.PI * 0.5, 0xfacc15, 13.5);
+      for (const e of [...this.enemies]) {
+        if (Math.hypot(e.x - this.px, e.z - this.pz) <= range + e.radius) {
+          const extra = e.bleedStacks * Math.round(baseDmg * 0.45);
+          e.bleedStacks = 0;
+          this.damageEnemy(e, Math.round(baseDmg * 4.0) + extra, true, 4.5, '次元斬斷!');
+        }
+      }
+      this.triggerHitstop(0.09);
+      this.triggerShake(0.32, 0.45);
+    } else if (this.avatar.id === 'gilded') {
+      // 7 Orbital Satellite Golden Lasers!
+      this.playHeroAnim('cast_overdrive', 0.65);
+      const nearby = [...this.enemies].filter((e) => Math.hypot(e.x - this.px, e.z - this.pz) <= 14);
+      for (let i = 0; i < 7; i += 1) {
+        const t = nearby[i % Math.max(1, nearby.length)];
+        const tx = t ? t.x : this.px + Math.cos((i / 7) * Math.PI * 2) * 5.2;
+        const tz = t ? t.z : this.pz + Math.sin((i / 7) * Math.PI * 2) * 5.2;
+        this.spawnSkyBeam(tx, tz, 0xfacc15, 1.35);
+        this.spawnRingFx(tx, tz, 0xfacc15, 3.6, 0.42);
+        for (const e of [...this.enemies]) {
+          if (Math.hypot(e.x - tx, e.z - tz) <= 3.6 + e.radius) {
+            this.damageEnemy(e, Math.round(baseDmg * 3.4), true, 3.2, '衛星砲擊!');
+            this.spawnPickup(e.x, e.z, 'gold', Math.round(16 * this.getGoldMultiplier()));
+          }
+        }
+      }
+      this.triggerHitstop(0.075);
+      this.triggerShake(0.3, 0.42);
+    } else {
+      // Hacker Overclock Jackpot Storm!
+      this.playHeroAnim('cast_overdrive', 0.65);
+      const range = 12.0;
+      this.spawnRingFx(this.px, this.pz, 0x34d399, range, 0.55);
+      this.spawnRingFx(this.px, this.pz, 0xfacc15, range * 0.7, 0.45);
+      this.clearEnemyBulletsInRadius(this.px, this.pz, range);
+      const targets = [...this.enemies].filter((e) => Math.hypot(e.x - this.px, e.z - this.pz) <= range + e.radius);
+      for (const t of targets) {
+        this.spawnSkyBeam(t.x, t.z, 0x34d399, 0.9);
+        this.damageEnemy(t, Math.round(baseDmg * 3.4), true, 3.0, '點金風暴!');
+        this.spawnPickup(t.x + 0.4, t.z, 'gold', Math.round(24 * this.getGoldMultiplier()));
+        this.spawnPickup(t.x - 0.4, t.z, 'gold', Math.round(18 * this.getGoldMultiplier()));
+        if (Math.random() < 0.45) this.spawnPickup(t.x, t.z + 0.4, 'time', 1.5 * this.getTimeBonusMultiplier());
+      }
+      this.triggerHitstop(0.08);
+      this.triggerShake(0.3, 0.4);
+    }
+  }
+
+  // ==================== 10 VISIBLE 3D AUTO-TRIGGERING SKILL MODULES ====================
+  private rebuildOrbitModules(): void {
+    if (!this.heroRig) return;
+
+    // 1. Orbiting 3D Phantom Swords
+    this.heroRig.swordOrbit.clear();
+    const swordLv = this.chipCounts.phantom_swords || 0;
+    if (swordLv > 0) {
+      const count = 1 + Math.min(6, swordLv);
+      for (let i = 0; i < count; i += 1) {
+        const a = (i / count) * Math.PI * 2;
+        const sw = createPhantomSwordMesh(i % 2 === 0 ? 0x22d3ee : 0xf472b6);
+        sw.position.set(Math.cos(a) * 2.75, 0, Math.sin(a) * 2.75);
+        sw.rotation.y = -a;
+        this.heroRig.swordOrbit.add(sw);
+      }
+    }
+
+    // 2. Orbiting 3D Aegis Shields
+    this.heroRig.aegisOrbit.clear();
+    const aegisLv = this.chipCounts.aegis_orbit || 0;
+    if (aegisLv > 0) {
+      const count = 1 + Math.min(4, aegisLv);
+      for (let i = 0; i < count; i += 1) {
+        const a = (i / count) * Math.PI * 2;
+        const sh = createAegisShieldMesh();
+        sh.position.set(Math.cos(a) * 2.15, 0, Math.sin(a) * 2.15);
+        sh.rotation.y = -a + Math.PI / 2;
+        this.heroRig.aegisOrbit.add(sh);
+      }
+    }
+  }
+
+  private updateActiveSkillModules(dt: number): void {
+    if (!this.heroRig || this.timeStopActive) return;
+    const baseDmg = this.getEffectiveWeaponDamage();
+
+    // Module 1: Orbiting 3D Phantom Swords physically slice enemies!
+    const swordLv = this.chipCounts.phantom_swords || 0;
+    if (swordLv > 0) {
+      this.heroRig.swordOrbit.rotation.y += dt * (4.0 + swordLv * 0.65);
+      for (const [eid, cd] of [...this.swordHitCooldowns.entries()]) {
+        if (cd - dt <= 0) this.swordHitCooldowns.delete(eid);
+        else this.swordHitCooldowns.set(eid, cd - dt);
+      }
+      const swordDmg = Math.round(baseDmg * (0.78 + swordLv * 0.22));
+      for (const e of [...this.enemies]) {
+        if (e.hp <= 0 || this.swordHitCooldowns.has(e.id)) continue;
+        const d = Math.hypot(e.x - this.px, e.z - this.pz);
+        if (d >= 1.4 && d <= 3.5 + e.radius) {
+          this.swordHitCooldowns.set(e.id, 0.42);
+          this.damageEnemy(e, swordDmg, false, 1.2, '飛劍斬!');
+        }
+      }
+    }
+
+    // Module 2: Orbiting Aegis Shields physically delete incoming enemy bullets!
+    const aegisLv = this.chipCounts.aegis_orbit || 0;
+    if (aegisLv > 0) {
+      this.heroRig.aegisOrbit.rotation.y -= dt * 3.2;
+      for (let i = this.enemyBullets.length - 1; i >= 0; i -= 1) {
+        const b = this.enemyBullets[i];
+        const d = Math.hypot(b.x - this.px, b.z - this.pz);
+        if (d <= 2.65) {
+          this.spawnRingFx(b.x, b.z, 0x38bdf8, 1.4, 0.2);
+          this.scene.remove(b.mesh);
+          this.enemyBullets.splice(i, 1);
+        }
+      }
+    }
+
+    // Module 3: Orbital Chain Lightning Matrix!
+    const lightLv = this.chipCounts.orbital_lightning || 0;
+    if (lightLv > 0) {
+      this.lightningTimer -= dt;
+      if (this.lightningTimer <= 0) {
+        this.lightningTimer = Math.max(1.1, 2.2 - lightLv * 0.18);
+        const targets = [...this.enemies]
+          .filter((e) => e.hp > 0 && Math.hypot(e.x - this.px, e.z - this.pz) <= 13)
+          .sort(() => Math.random() - 0.5)
+          .slice(0, 1 + lightLv);
+        for (const t of targets) {
+          this.spawnSkyBeam(t.x, t.z, 0x38bdf8, 0.55);
+          this.spawnRingFx(t.x, t.z, 0x38bdf8, 2.6, 0.3);
+          this.damageEnemy(t, Math.round(baseDmg * (1.8 + lightLv * 0.35)), true, 1.5, '天譴落雷!');
+        }
+      }
+    }
+
+    // Module 4: Homing Micro-Missiles!
+    const misLv = this.chipCounts.homing_missiles || 0;
+    if (misLv > 0) {
+      this.missileTimer -= dt;
+      if (this.missileTimer <= 0) {
+        const near = this.findNearestEnemy(this.px, this.pz, 14);
+        if (near) {
+          this.missileTimer = Math.max(1.2, 2.3 - misLv * 0.16);
+          const count = 2 + misLv;
+          soundEngine.play('shoot');
+          for (let i = 0; i < count; i += 1) {
+            const a = this.facing + ((i - (count - 1) / 2) * 0.55);
+            const mMesh = createMissileMesh();
+            mMesh.position.set(this.px, 1.7, this.pz);
+            this.scene.add(mMesh);
+            this.playerProjectiles.push({
+              mesh: mMesh,
+              x: this.px,
+              y: 1.7,
+              z: this.pz,
+              vx: Math.cos(a) * 15,
+              vy: 4.5,
+              vz: Math.sin(a) * 15,
+              damage: Math.round(baseDmg * (1.35 + misLv * 0.25)),
+              radius: 0.65,
+              life: 2.2,
+              isCrit: false,
+              hitIds: new Set<number>(),
+              pierce: false,
+              homing: true,
+              aoeRadius: 2.6,
+              color: 0xf97316,
+            });
+          }
+        }
+      }
+    }
+
+    // Module 5: Singularity Black Hole!
+    const bhLv = this.chipCounts.black_hole || 0;
+    if (bhLv > 0) {
+      this.blackHoleTimer -= dt;
+      if (this.blackHoleTimer <= 0) {
+        const target = this.findNearestEnemy(this.px, this.pz, 13);
+        if (target) {
+          this.blackHoleTimer = Math.max(3.2, 5.2 - bhLv * 0.35);
+          const mesh = createBlackHoleMesh();
+          mesh.position.set(target.x, 0, target.z);
+          this.scene.add(mesh);
+          this.blackHoles.push({
+            mesh,
+            x: target.x,
+            z: target.z,
+            radius: 5.5 + bhLv * 0.8,
+            life: 3.0,
+            tickTimer: 0.25,
+            damage: Math.round(baseDmg * (0.7 + bhLv * 0.22)),
+          });
+          soundEngine.play('skill');
+        }
+      }
+    }
+
+    // Module 6: Meteor Rain!
+    const metLv = this.chipCounts.meteor_rain || 0;
+    if (metLv > 0) {
+      this.meteorTimer -= dt;
+      if (this.meteorTimer <= 0) {
+        const targets = [...this.enemies]
+          .filter((e) => e.hp > 0 && Math.hypot(e.x - this.px, e.z - this.pz) <= 13)
+          .slice(0, 1 + metLv);
+        if (targets.length > 0) {
+          this.meteorTimer = Math.max(1.8, 3.2 - metLv * 0.2);
+          for (let i = 0; i < targets.length; i += 1) {
+            const t = targets[i];
+            const meteor = createMeteorMesh();
+            meteor.position.set(t.x, 15 + i * 2, t.z);
+            this.scene.add(meteor);
+            this.fallingStrikes.push({
+              mesh: meteor,
+              x: t.x,
+              y: 15 + i * 2,
+              z: t.z,
+              fallSpeed: 28,
+              damage: Math.round(baseDmg * (2.3 + metLv * 0.4)),
+              radius: 3.4,
+              color: 0xf97316,
+              label: '炎爆流星!',
+            });
+          }
+        }
+      }
+    }
+
+    // Module 7: Cryo Frost Nova!
+    const cryoLv = this.chipCounts.cryo_nova || 0;
+    if (cryoLv > 0) {
+      this.cryoNovaTimer -= dt;
+      if (this.cryoNovaTimer <= 0) {
+        this.cryoNovaTimer = Math.max(1.8, 3.2 - cryoLv * 0.22);
+        const rad = 5.4 + cryoLv * 0.9;
+        this.spawnRingFx(this.px, this.pz, 0x7dd3fc, rad, 0.42);
+        for (const e of [...this.enemies]) {
+          if (Math.hypot(e.x - this.px, e.z - this.pz) <= rad + e.radius) {
+            e.chillTimer = 2.8;
+            this.damageEnemy(e, Math.round(baseDmg * (1.2 + cryoLv * 0.3)), false, 2.0, '絕對零度!');
+          }
+        }
+      }
+    }
+
+    // Module 8: Midas Bounty Laser!
+    const midasLv = this.chipCounts.midas_laser || 0;
+    if (midasLv > 0) {
+      this.midasLaserTimer -= dt;
+      if (this.midasLaserTimer <= 0) {
+        const t = this.findNearestEnemy(this.px, this.pz, 14);
+        if (t) {
+          this.midasLaserTimer = Math.max(1.8, 3.4 - midasLv * 0.25);
+          const a = Math.atan2(t.z - this.pz, t.x - this.px);
+          const ex = this.px + Math.cos(a) * 14;
+          const ez = this.pz + Math.sin(a) * 14;
+          this.spawnLightningArc(this.px, this.pz, ex, ez, 0xfacc15);
+          for (const e of [...this.enemies]) {
+            if (this.pointToSegmentDist(e.x, e.z, this.px, this.pz, ex, ez) <= e.radius + 1.0) {
+              this.damageEnemy(e, Math.round(baseDmg * (1.7 + midasLv * 0.35)), true, 1.8, '點金雷射!');
+              this.spawnPickup(e.x, e.z, 'gold', Math.round(10 * this.getGoldMultiplier()));
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private spawnPhantomClone(x: number, z: number): void {
+    const lv = this.chipCounts.chrono_clone || 1;
+    const mesh = createHeroAfterimageMesh(this.avatar.accentColor, 0.72);
+    mesh.position.set(x, 0, z);
+    mesh.rotation.y = this.visualYaw;
+    this.scene.add(mesh);
+    this.clones.push({
+      mesh,
+      x,
+      z,
+      yaw: this.visualYaw,
+      life: 4.5,
+      attackTimer: 0.35,
+      damage: Math.round(this.getEffectiveWeaponDamage() * (0.85 + lv * 0.25)),
+      color: this.avatar.accentColor,
+    });
+  }
+
+  private updateSpecialEntities(dt: number): void {
+    if (this.timeStopActive) return;
+
+    // Update Falling Strikes (Sword Rain & Meteors)
+    for (let i = this.fallingStrikes.length - 1; i >= 0; i -= 1) {
+      const f = this.fallingStrikes[i];
+      f.y -= f.fallSpeed * dt;
+      f.mesh.position.y = f.y;
+      if (f.y <= 0.4) {
+        soundEngine.play('heavySlam');
+        this.spawnRingFx(f.x, f.z, f.color, f.radius, 0.36);
+        this.damageCratesInRadius(f.x, f.z, f.radius);
+        for (const e of [...this.enemies]) {
+          if (Math.hypot(e.x - f.x, e.z - f.z) <= f.radius + e.radius) {
+            this.damageEnemy(e, f.damage, true, 3.0, f.label);
+          }
+        }
+        this.triggerShake(0.12, 0.2);
+        this.scene.remove(f.mesh);
+        this.fallingStrikes.splice(i, 1);
+      }
+    }
+
+    // Update Black Holes
+    for (let i = this.blackHoles.length - 1; i >= 0; i -= 1) {
+      const bh = this.blackHoles[i];
+      bh.life -= dt;
+      bh.mesh.rotation.y += dt * 4.5;
+      this.clearEnemyBulletsInRadius(bh.x, bh.z, bh.radius * 0.75);
+      for (const e of this.enemies) {
+        const d = Math.hypot(bh.x - e.x, bh.z - e.z);
+        if (d > 0.8 && d <= bh.radius) {
+          const a = Math.atan2(bh.z - e.z, bh.x - e.x);
+          const pull = (e.kind === 'boss' ? 2.2 : 5.6) * dt;
+          const mv = this.stepWithCollisions(e.x, e.z, Math.cos(a) * pull, Math.sin(a) * pull);
+          e.x = mv.x;
+          e.z = mv.z;
+        }
+      }
+      bh.tickTimer -= dt;
+      if (bh.tickTimer <= 0) {
+        bh.tickTimer = 0.36;
+        for (const e of [...this.enemies]) {
+          if (Math.hypot(e.x - bh.x, e.z - bh.z) <= bh.radius * 0.85 + e.radius) {
+            this.damageEnemy(e, bh.damage, false, 0, '奇點吸引');
+          }
+        }
+      }
+      if (bh.life <= 0) {
+        this.scene.remove(bh.mesh);
+        this.blackHoles.splice(i, 1);
+      }
+    }
+
+    // Update Chrono Phantom Clones!
+    for (let i = this.clones.length - 1; i >= 0; i -= 1) {
+      const cl = this.clones[i];
+      cl.life -= dt;
+      cl.attackTimer -= dt;
+      if (cl.attackTimer <= 0) {
+        cl.attackTimer = 0.55;
+        const target = this.findNearestEnemy(cl.x, cl.z, 9.0);
+        if (target) {
+          const ang = Math.atan2(target.z - cl.z, target.x - cl.x);
+          cl.mesh.rotation.y = Math.PI / 2 - ang;
+          this.spawnAnimeSlashFx(cl.x, cl.z, ang, cl.color, 5.2);
+          this.damageEnemy(target, cl.damage, false, 1.0, '殘影斬!');
+        }
+      }
+      if (cl.life <= 0) {
+        this.scene.remove(cl.mesh);
+        this.clones.splice(i, 1);
+      }
+    }
+  }
+
+  // ==================== FULL PROCEDURAL 3D HERO ANIMATION STATE MACHINE ====================
+  private updateHeroAnimation(dt: number, movedDist: number): void {
+    if (!this.heroRig) return;
+    const rig = this.heroRig;
+    rig.root.position.set(this.px, 0, this.pz);
+
+    // Smooth 3D yaw rotation toward movement/target facing
+    const targetYaw = Math.PI / 2 - this.facing;
+    const yawDiff = Math.atan2(Math.sin(targetYaw - this.visualYaw), Math.cos(targetYaw - this.visualYaw));
+    this.visualYaw += yawDiff * Math.min(1, dt * 18);
+
+    const nowSec = performance.now() * 0.001;
+    let pelvisY = 0.64;
+    let torsoPitch = 0;
+    let torsoYaw = 0;
+    let lArmX = 0;
+    let rArmX = 0;
+    let lArmZ = 0.14;
+    let rArmZ = -0.14;
+    let lLegX = 0;
+    let rLegX = 0;
+    let capeX = 0.18 + Math.sin(nowSec * 3.2) * 0.08;
+    let extraSpinY = 0;
+
+    if (this.dashTimer > 0) {
+      // Aerodynamic Sprint-Dash Lunge!
+      pelvisY = 0.56;
+      torsoPitch = 0.56;
+      lArmX = 0.95;
+      rArmX = 0.95;
+      lLegX = -0.65;
+      rLegX = 0.72;
+      capeX = 1.2;
+    } else if (movedDist > 0.01) {
+      // Lively Articulated 3D Running Stride + Boot Dust Puffs!
+      this.walkCycle += dt * (this.timeStopActive ? 19 : 15.5);
+      const stride = Math.sin(this.walkCycle);
+      const lift = Math.abs(Math.cos(this.walkCycle));
+      pelvisY = 0.64 + lift * 0.15;
+      torsoPitch = 0.24;
+      torsoYaw = stride * 0.18;
+      lLegX = stride * 0.95;
+      rLegX = -stride * 0.95;
+      lArmX = -stride * 0.78;
+      rArmX = stride * 0.78;
+      capeX = 0.58 + Math.sin(this.walkCycle * 2) * 0.18;
+
+      this.stepDustCooldown -= dt;
+      if (this.stepDustCooldown <= 0) {
+        this.stepDustCooldown = 0.17;
+        this.spawnStepDust(this.px, this.pz);
+      }
+    } else if (this.timeStopActive) {
+      // Awesome Chrono Levitation Stance during Time Stop!
+      pelvisY = 0.9 + Math.sin(nowSec * 4.5) * 0.08;
+      torsoPitch = -0.06;
+      lArmZ = 0.55;
+      rArmZ = -0.55;
+      lArmX = -0.3;
+      rArmX = -0.3;
+      lLegX = 0.22;
+      rLegX = -0.18;
+      capeX = 0.45 + Math.sin(nowSec * 6) * 0.14;
+    } else {
+      // Ready Combat Idle Breathing!
+      pelvisY = 0.64 + Math.sin(nowSec * 3.8) * 0.04;
+      rArmX = -0.55 + Math.sin(nowSec * 3.8) * 0.06;
+      lArmX = -0.32 - Math.sin(nowSec * 3.8) * 0.06;
+    }
+
+    // Layer Active Attack & Choreographed Skill Poses cleanly on top!
+    if (this.heroAnimTimer > 0) {
+      this.heroAnimTimer = Math.max(0, this.heroAnimTimer - dt);
+      const p = 1 - this.heroAnimTimer / Math.max(0.01, this.heroAnimDuration);
+
+      if (this.heroAnim === 'slash1') {
+        torsoYaw = THREE.MathUtils.lerp(-0.95, 1.05, p);
+        torsoPitch += 0.2;
+        rArmX = -1.25;
+        rArmZ = THREE.MathUtils.lerp(-1.35, 1.1, p);
+        lArmX = 0.45;
+      } else if (this.heroAnim === 'slash2') {
+        torsoYaw = THREE.MathUtils.lerp(1.0, -1.0, p);
+        torsoPitch += 0.12;
+        rArmX = THREE.MathUtils.lerp(-0.4, -2.1, p);
+        lArmX = -1.1;
+        lArmZ = THREE.MathUtils.lerp(1.2, -0.9, p);
+      } else if (this.heroAnim === 'slash3') {
+        // 360° Finisher Spin!
+        pelvisY += Math.sin(p * Math.PI) * 0.72;
+        extraSpinY = p * Math.PI * 2;
+        rArmX = -1.35;
+        lArmX = -1.35;
+        rArmZ = -0.95;
+        lArmZ = 0.95;
+        capeX = 1.1;
+      } else if (this.heroAnim === 'shoot') {
+        const kick = Math.sin(p * Math.PI) * 0.48;
+        torsoPitch = -0.14 * Math.sin(p * Math.PI);
+        if (this.shootHandToggle) {
+          rArmX = -1.55 - kick;
+          lArmX = -1.35;
+        } else {
+          lArmX = -1.55 - kick;
+          rArmX = -1.35;
+        }
+      } else if (this.heroAnim === 'iaido') {
+        // Dramatic Low Iaido Crouch -> Lightning Draw Finish!
+        pelvisY = p < 0.3 ? 0.42 : THREE.MathUtils.lerp(0.46, 0.64, (p - 0.3) / 0.7);
+        torsoPitch = 0.52;
+        torsoYaw = p < 0.25 ? -1.1 : 1.15;
+        rArmX = p < 0.25 ? -0.4 : -1.55;
+        rArmZ = p < 0.25 ? 0.85 : -1.35;
+        lArmX = -0.7;
+        capeX = 1.25;
+      } else if (this.heroAnim === 'whirlwind') {
+        // High-Speed Airborne 720° Tornado Spin!
+        pelvisY = 1.28 + Math.sin(p * Math.PI) * 0.55;
+        extraSpinY = p * Math.PI * 6;
+        rArmX = -1.5;
+        lArmX = -1.5;
+        rArmZ = -1.2;
+        lArmZ = 1.2;
+        capeX = 1.3;
+        // Mid-spin extra damage pulse!
+        this.whirlwindTickTimer += dt;
+        if (this.whirlwindTickTimer >= 0.24 && !this.timeStopActive) {
+          this.whirlwindTickTimer = 0;
+          this.spawnAnimeSlashFx(this.px, this.pz, extraSpinY, this.avatar.accentColor, 8.2);
+          for (const e of [...this.enemies]) {
+            if (Math.hypot(e.x - this.px, e.z - this.pz) <= 5.8 + e.radius) {
+              this.damageEnemy(e, Math.round(this.getEffectiveWeaponDamage() * 1.15), false, 1.5);
+            }
+          }
+        }
+      } else if (this.heroAnim === 'leap_slam') {
+        // Heroic High Jump Overhead Slam!
+        const arc = Math.sin(p * Math.PI);
+        pelvisY = 0.64 + arc * 2.45;
+        torsoPitch = p < 0.55 ? -0.35 : 0.65;
+        rArmX = p < 0.55 ? -2.7 : -0.7;
+        lArmX = p < 0.55 ? -2.7 : -0.7;
+        lLegX = -0.45 * arc;
+        rLegX = 0.55 * arc;
+        capeX = 1.35;
+      } else if (this.heroAnim === 'cast_overdrive') {
+        pelvisY = 1.05 + Math.sin(p * Math.PI) * 0.45;
+        torsoPitch = -0.22;
+        rArmX = -2.25;
+        lArmX = -2.25;
+        rArmZ = -0.65;
+        lArmZ = 0.65;
+        capeX = 1.1;
+      }
+
+      if (this.heroAnimTimer <= 0) this.heroAnim = 'none';
+    }
+
+    rig.bodyYaw.rotation.y = this.visualYaw + extraSpinY;
+    rig.pelvis.position.y = pelvisY;
+    rig.torso.rotation.x = torsoPitch;
+    rig.torso.rotation.y = torsoYaw;
+    rig.headPivot.rotation.y = -torsoYaw * 0.45;
+    rig.capePivot.rotation.x = capeX;
+    rig.leftShoulder.rotation.set(lArmX, 0, lArmZ);
+    rig.rightShoulder.rotation.set(rArmX, 0, rArmZ);
+    rig.leftHip.rotation.x = lLegX;
+    rig.rightHip.rotation.x = rLegX;
+
+    if (rig.clockHalo.visible) {
+      rig.clockHalo.rotation.y += dt * 2.2;
+      const chScale = 0.8 + (this.unfreezeCharge / 100) * 0.55;
+      rig.unfreezeChargeRing.scale.set(chScale, chScale, 1);
+    }
+    if (rig.droneOrbit.visible) rig.droneOrbit.rotation.y += dt * 3.2;
+    if (this.equippedPet) {
+      const pt = nowSec * 3.8;
+      rig.petContainer.position.set(Math.cos(pt) * 1.6, 1.62 + Math.sin(pt * 2) * 0.18, Math.sin(pt) * 1.6);
+      rig.petContainer.rotation.y = -pt;
+    }
+    rig.shieldDome.visible = this.guard > 0;
+    rig.bodyYaw.visible = !(this.invulnTimer > 0 && Math.floor(this.invulnTimer * 20) % 2 === 0);
+  }
+
+  private spawnStepDust(x: number, z: number): void {
+    const dust = new THREE.Mesh(
+      unitCubeGeo,
+      new THREE.MeshBasicMaterial({ color: 0xcbd5e1, transparent: true, opacity: 0.48 })
+    );
+    const s = 0.16 + Math.random() * 0.12;
+    dust.scale.set(s, s, s);
+    dust.position.set(x + (Math.random() - 0.5) * 0.4, 0.12, z + (Math.random() - 0.5) * 0.4);
+    this.scene.add(dust);
+    this.fxList.push({ mesh: dust, life: 0.28, maxLife: 0.28, expandRate: 1.8, riseSpeed: 1.2 });
+  }
+
+  private spawnAfterimageAt(x: number, z: number, yaw: number, colorHex: number, life = 0.24): void {
+    const ghost = createHeroAfterimageMesh(colorHex, 0.52);
+    ghost.position.set(x, 0, z);
+    ghost.rotation.y = yaw;
+    this.scene.add(ghost);
+    this.fxList.push({ mesh: ghost, life, maxLife: life });
+  }
+
+  private spawnSkyBeam(x: number, z: number, colorNum: number, radius: number): void {
+    const pillar = new THREE.Mesh(
+      new THREE.CylinderGeometry(radius * 0.72, radius, 16, 12),
+      new THREE.MeshBasicMaterial({
+        color: colorNum,
+        transparent: true,
+        opacity: 0.88,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    pillar.position.set(x, 8, z);
+    this.scene.add(pillar);
+    this.fxList.push({ mesh: pillar, life: 0.34, maxLife: 0.34 });
+  }
+
+  // ==================== GEAR & CHIPS ====================
   public equipPendingGear(): void {
     if (!this.pendingLootItem) return;
     const item = this.pendingLootItem;
@@ -1085,7 +1890,7 @@ export class ZeroSecond3DEngine {
       return;
     }
     if (this.frozenCount >= 12) {
-      this.showBanner('基地冷凍倉庫已滿（12/12），請回堡壘轉化或分解！', 2.0);
+      this.showBanner('基地冷凍倉庫已滿（12/12）！', 2.0);
       return;
     }
     const item = this.pendingLootItem;
@@ -1093,8 +1898,7 @@ export class ZeroSecond3DEngine {
     this.callbacks.onGearFrozen(item);
     this.cleanupPendingLoot();
     soundEngine.play('levelUp');
-    this.spawnFloatingText(this.px, 2.7, this.pz, `❄️ 已冷凍送回基地！`, '#38bdf8', 'time');
-    this.showBanner(`❄️ 已將【${item.name}】冷凍存倉，回基地可轉化為永久裝備！`, 2.4);
+    this.spawnFloatingText(this.px, 2.7, this.pz, `❄️ 已冷凍存倉！`, '#38bdf8', 'time');
     this.emitHud();
   }
 
@@ -1123,9 +1927,7 @@ export class ZeroSecond3DEngine {
   private equipGearItem(item: GearItem): void {
     if (item.slot === 'weapon') {
       this.equippedWeapon = item;
-      if (this.heroRig) {
-        this.heroRig.droneOrbit.visible = item.itemId === 'frost_drones';
-      }
+      if (this.heroRig) attachWeaponToHeroRig(this.heroRig, item.itemId as WeaponId);
     } else if (item.slot === 'armor') {
       this.equippedArmor = item;
       this.recomputeMaxGuard(true);
@@ -1140,8 +1942,8 @@ export class ZeroSecond3DEngine {
 
   private recomputeMaxGuard(refill: boolean): void {
     const armorGuard = this.equippedArmor ? this.equippedArmor.baseValue : 0;
-    const chipGuard = (this.chipCounts.aegis_shield || 0) * 2;
-    this.maxGuard = Math.min(8, this.avatar.baseGuard + armorGuard + chipGuard);
+    const aegisGuard = this.chipCounts.aegis_orbit || 0;
+    this.maxGuard = Math.min(8, this.avatar.baseGuard + armorGuard + aegisGuard);
     if (refill) this.guard = this.maxGuard;
     else this.guard = Math.min(this.maxGuard, this.guard);
   }
@@ -1153,12 +1955,12 @@ export class ZeroSecond3DEngine {
   public applyChipChoice(chipId: string): void {
     this.collectedChips.push(chipId);
     this.chipCounts[chipId] = (this.chipCounts[chipId] || 0) + 1;
-    if (chipId === 'aegis_shield') {
-      this.recomputeMaxGuard(true);
-    }
+    if (chipId === 'aegis_orbit') this.recomputeMaxGuard(true);
+    if (chipId === 'phantom_swords' || chipId === 'aegis_orbit') this.rebuildOrbitModules();
     this.modalLock = false;
     soundEngine.play('pickup');
-    this.showBanner('技術晶片安裝完成！', 1.2);
+    const spec = TECH_CHIPS.find((c) => c.id === chipId);
+    this.showBanner(`⚡ 習得技能：${spec ? `${spec.icon} ${spec.name} LV.${this.chipCounts[chipId]}` : chipId}`, 1.6);
     this.emitHud();
   }
 
@@ -1198,9 +2000,9 @@ export class ZeroSecond3DEngine {
       this.scene.background = new THREE.Color(0x050811);
       this.scene.fog = new THREE.Fog(0x050811, 38, 86);
       this.hemiLight.color.setHex(0xcffafe);
-      this.hemiLight.intensity = 1.38;
+      this.hemiLight.intensity = 1.42;
       this.dirLight.color.setHex(0xfffbeb);
-      this.dirLight.intensity = 1.48;
+      this.dirLight.intensity = 1.55;
       if (this.heroRig) {
         this.heroRig.clockHalo.visible = false;
         this.heroRig.unfreezeChargeRing.visible = false;
@@ -1236,7 +2038,14 @@ export class ZeroSecond3DEngine {
     }
     if (this.invulnTimer > 0) this.invulnTimer -= dt;
     if (this.dashCooldown > 0) this.dashCooldown = Math.max(0, this.dashCooldown - dt);
-    if (this.tacticalCd > 0) this.tacticalCd = Math.max(0, this.tacticalCd - dt);
+    if (this.skill1Cd > 0) this.skill1Cd = Math.max(0, this.skill1Cd - dt);
+    if (this.skill2Cd > 0) this.skill2Cd = Math.max(0, this.skill2Cd - dt);
+    if (this.skill3Cd > 0) this.skill3Cd = Math.max(0, this.skill3Cd - dt);
+
+    if (this.comboCount > 0) {
+      this.comboResetTimer -= dt;
+      if (this.comboResetTimer <= 0) this.comboCount = 0;
+    }
 
     // Core Time-Is-Health & Time Stop Gauge
     if (this.timeStopActive) {
@@ -1253,7 +2062,8 @@ export class ZeroSecond3DEngine {
       }
     } else {
       const petRecharge = this.equippedPet ? PETS[this.equippedPet.itemId as PetId]?.stopRechargeBonus || 0 : 0;
-      const recharge = 9.5 + this.metaLevels.stopGaugeLevel * 1.1 + petRecharge;
+      const comboBonus = Math.min(5, this.comboCount * 0.15);
+      const recharge = 9.5 + this.metaLevels.stopGaugeLevel * 1.1 + petRecharge + comboBonus;
       this.timeStopGauge = Math.min(100, this.timeStopGauge + recharge * dt);
 
       this.timeRemaining -= dt;
@@ -1264,42 +2074,30 @@ export class ZeroSecond3DEngine {
       }
     }
 
-    // Isometric Camera-Aligned Movement + Free Dash during Time Stop!
-    const speedBonus = 1 + this.getTotalAffix('moveSpeedPct');
+    // Movement & Free Dash
+    const rapidSpd = 1 + (this.chipCounts.rapid_trigger || 0) * 0.1;
+    const speedBonus = (1 + this.getTotalAffix('moveSpeedPct')) * rapidSpd;
     let moveSpeed = this.avatar.moveSpeed * speedBonus * (this.timeStopActive ? 1.32 : 1.0);
     let dx = 0;
     let dz = 0;
 
     if (this.dashTimer > 0) {
       this.dashTimer -= dt;
-      moveSpeed = this.timeStopActive ? 27.0 : 23.5;
+      moveSpeed = this.timeStopActive ? 27.5 : 24.0;
       dx = this.dashDirX * moveSpeed * dt;
       dz = this.dashDirZ * moveSpeed * dt;
 
-      // Golden speed-dash afterimage trail during Time Stop!
       this.afterimageTimer -= dt;
       if (this.afterimageTimer <= 0) {
-        this.afterimageTimer = 0.04;
-        const ghost = new THREE.Mesh(
-          unitCubeGeo,
-          new THREE.MeshBasicMaterial({
-            color: this.timeStopActive ? 0xfacc15 : this.avatar.accentColor,
-            transparent: true,
-            opacity: 0.55,
-          })
-        );
-        ghost.scale.set(0.95, 1.8, 0.95);
-        ghost.position.set(this.px, 1.0, this.pz);
-        this.scene.add(ghost);
-        this.fxList.push({ mesh: ghost, life: 0.24, maxLife: 0.24 });
+        this.afterimageTimer = 0.036;
+        this.spawnAfterimageAt(this.px, this.pz, this.visualYaw, this.timeStopActive ? 0xfacc15 : this.avatar.accentColor, 0.24);
       }
     } else {
-      const { mx, mz, screenX } = this.getMoveInput();
+      const { mx, mz } = this.getMoveInput();
       dx = mx * moveSpeed * dt;
       dz = mz * moveSpeed * dt;
       if (Math.hypot(mx, mz) > 0.12) {
         this.facing = Math.atan2(mz, mx);
-        if (Math.abs(screenX) > 0.12) this.facingScreenLeft = screenX < 0;
       }
     }
 
@@ -1309,14 +2107,12 @@ export class ZeroSecond3DEngine {
     this.pz = nextPos.z;
     this.updateCurrentZone();
 
-    // Auto-Weapon Attacks (PAUSED DURING TIME STOP — authentic Ascend to ZERO rule!)
+    // Auto-Weapon Attacks (PAUSED DURING TIME STOP!)
     const weaponSpec = WEAPONS[this.equippedWeapon.itemId as WeaponId] || WEAPONS.chrono_twinblade;
     if (!this.timeStopActive) {
       this.attackTimer -= dt * 1000;
       if (this.manualAim) {
         this.facing = Math.atan2(this.manualAimWorldZ - this.pz, this.manualAimWorldX - this.px);
-        const projRight = (this.manualAimWorldX - this.px) - (this.manualAimWorldZ - this.pz);
-        if (Math.abs(projRight) > 0.2) this.facingScreenLeft = projRight < 0;
         const nearThreat = this.findNearestEnemy(this.px, this.pz, weaponSpec.range + 6);
         if (this.attackTimer <= 0 && nearThreat) {
           this.attackTimer = this.getEffectiveAttackCooldownMs();
@@ -1328,68 +2124,28 @@ export class ZeroSecond3DEngine {
           const aimAngle = Math.atan2(target.z - this.pz, target.x - this.px);
           if (movedDist < 0.01 || Math.hypot(target.x - this.px, target.z - this.pz) <= weaponSpec.range + 0.9) {
             this.facing = aimAngle;
-            const projRight = (target.x - this.px) - (target.z - this.pz);
-            if (Math.abs(projRight) > 0.2) this.facingScreenLeft = projRight < 0;
           }
-          if (
-            this.attackTimer <= 0 &&
-            Math.hypot(target.x - this.px, target.z - this.pz) <= weaponSpec.range + target.radius
-          ) {
+          if (this.attackTimer <= 0 && Math.hypot(target.x - this.px, target.z - this.pz) <= weaponSpec.range + target.radius) {
             this.attackTimer = this.getEffectiveAttackCooldownMs();
             this.performWeaponAttack(target);
           }
         }
       }
-
-      // Companion 3D Pet automatic support!
       this.updateCompanionPet(dt);
     }
 
-    // Animate 2.5D Anime-Chibi Hero Rig
-    if (this.heroRig) {
-      this.heroRig.root.position.set(this.px, 0, this.pz);
-      const flipSign = this.facingScreenLeft ? -1 : 1;
-
-      if (movedDist > 0.01) {
-        this.walkCycle += dt * 16;
-        this.heroRig.sprite.position.y = 1.52 + Math.abs(Math.sin(this.walkCycle)) * 0.22;
-        this.heroRig.spriteMat.rotation = Math.sin(this.walkCycle) * 0.07;
-      } else {
-        this.heroRig.sprite.position.y = 1.52 + Math.sin(performance.now() * 0.005) * 0.05;
-        this.heroRig.spriteMat.rotation *= 0.85;
-      }
-
-      if (this.swingAnim > 0) {
-        this.swingAnim = Math.max(0, this.swingAnim - dt * 7.5);
-        const punch = 1 + Math.sin(this.swingAnim * Math.PI) * 0.14;
-        this.heroRig.sprite.scale.set(this.heroRig.baseScaleX * flipSign * punch, this.heroRig.baseScaleY * punch, 1);
-      } else {
-        this.heroRig.sprite.scale.set(this.heroRig.baseScaleX * flipSign, this.heroRig.baseScaleY, 1);
-      }
-
-      if (this.heroRig.clockHalo.visible) {
-        this.heroRig.clockHalo.rotation.y += dt * 2.1;
-        const chScale = 0.8 + (this.unfreezeCharge / 100) * 0.55;
-        this.heroRig.unfreezeChargeRing.scale.set(chScale, chScale, 1);
-      }
-      if (this.heroRig.droneOrbit.visible) this.heroRig.droneOrbit.rotation.y += dt * 3.0;
-      if (this.equippedPet) {
-        const pt = performance.now() * 0.004;
-        this.heroRig.petContainer.position.set(Math.cos(pt) * 1.55, 1.6 + Math.sin(pt * 2) * 0.18, Math.sin(pt) * 1.55);
-        this.heroRig.petContainer.rotation.y = -pt;
-      }
-      this.heroRig.shieldDome.visible = this.guard > 0;
-      this.heroRig.sprite.visible = !(this.invulnTimer > 0 && Math.floor(this.invulnTimer * 20) % 2 === 0);
-    }
+    // Update Articulated 3D Hero Skeleton Pose!
+    this.updateHeroAnimation(dt, movedDist);
+    this.updateActiveSkillModules(dt);
+    this.updateSpecialEntities(dt);
 
     this.heroLight.position.set(this.px, 3.2, this.pz);
     this.dirLight.position.set(this.px + 16, 28, this.pz + 18);
     this.dirLight.target.position.set(this.px, 0, this.pz);
 
-    // Zone enemy respawns (keeps map lively when farming!)
     if (!this.timeStopActive) {
       this.zoneRespawnTimer += dt;
-      if (this.zoneRespawnTimer >= 4.2) {
+      if (this.zoneRespawnTimer >= 4.0) {
         this.zoneRespawnTimer = 0;
         this.maintainZonePatrols();
       }
@@ -1462,10 +2218,10 @@ export class ZeroSecond3DEngine {
     if (this.petAttackTimer <= 0) {
       const t = this.findNearestEnemy(this.px, this.pz, 10.5);
       if (t) {
-        this.petAttackTimer = 0.72;
+        this.petAttackTimer = 0.7;
         const a = Math.atan2(t.z - this.pz, t.x - this.px);
         const dmg = Math.round(this.equippedPet.baseValue * (1 + this.metaLevels.damageLevel * 0.12));
-        this.spawnPlayerBullet(a, dmg, 24, petSpec.color, false, false, true);
+        this.spawnPlayerBullet(a, dmg, 24, petSpec.color, false, false, true, 0);
       }
     }
 
@@ -1474,8 +2230,24 @@ export class ZeroSecond3DEngine {
       if (this.petGoldTimer <= 0) {
         this.petGoldTimer = 4.5;
         const t = this.findNearestEnemy(this.px, this.pz, 10);
-        if (t) {
-          this.spawnPickup(t.x, t.z, 'gold', Math.round(12 * this.getGoldMultiplier()));
+        if (t) this.spawnPickup(t.x, t.z, 'gold', Math.round(12 * this.getGoldMultiplier()));
+      }
+    }
+  }
+
+  private damageCratesInRadius(x: number, z: number, radius: number): void {
+    for (let i = this.crates.length - 1; i >= 0; i -= 1) {
+      const cr = this.crates[i];
+      if (Math.hypot(cr.x - x, cr.z - z) <= radius + 0.9) {
+        cr.hp -= 1;
+        if (cr.hp <= 0) {
+          soundEngine.play('shatter');
+          this.spawnRingFx(cr.x, cr.z, 0x22d3ee, 2.5, 0.28);
+          this.spawnPickup(cr.x + 0.3, cr.z, 'gold', Math.round(16 * this.getGoldMultiplier()));
+          this.spawnPickup(cr.x - 0.3, cr.z, 'xp', 20);
+          this.spawnPickup(cr.x, cr.z + 0.3, 'time', 2.0 * this.getTimeBonusMultiplier());
+          this.scene.remove(cr.mesh);
+          this.crates.splice(i, 1);
         }
       }
     }
@@ -1484,7 +2256,6 @@ export class ZeroSecond3DEngine {
   private checkInteractables(): void {
     if (this.modalLock) return;
 
-    // 1. Rescue Base Cryo Engineer NPC Nova (WORKS EVEN DURING TIME STOP!)
     if (this.npcPod && !this.npcPod.rescued) {
       if (Math.hypot(this.px - this.npcPod.x, this.pz - this.npcPod.z) <= 2.7) {
         this.npcPod.rescued = true;
@@ -1497,14 +2268,13 @@ export class ZeroSecond3DEngine {
         this.spawnRingFx(this.px, this.pz, 0x34d399, 8.5, 0.55);
         this.timeRemaining = Math.min(99.9, this.timeRemaining + 8.0);
         this.spawnFloatingText(this.px, 2.8, this.pz, '🎉 救出冷凍師・諾娃 (+8.0s)!', '#34d399', 'time');
-        this.showBanner('❄️ 基地冷凍裝備庫已永久解鎖！拾取神裝可冷凍回基地轉化永久裝備！', 3.4);
+        this.showBanner('❄️ 基地冷凍裝備庫已永久解鎖！神裝可冷凍回基地轉永久！', 3.2);
         this.callbacks.onNpcRescued();
         this.emitHud();
         return;
       }
     }
 
-    // 2. Open 3D Treasure Chests (WORKS EVEN DURING TIME STOP — auto-pauses cleanly on loot modal!)
     for (const c of this.chests) {
       if (c.opened) continue;
       if (Math.hypot(this.px - c.x, this.pz - c.z) <= 2.2) {
@@ -1514,7 +2284,6 @@ export class ZeroSecond3DEngine {
         soundEngine.play('loot');
         this.spawnRingFx(c.x, c.z, c.tier === 'legendary' ? 0xfacc15 : 0x38bdf8, 4.5, 0.4);
 
-        // Chest always drops bonus Time + Gold + Random-Affix Gear!
         const timeGain = (c.tier === 'legendary' ? 6.5 : c.tier === 'gold' ? 4.5 : 3.0) * this.getTimeBonusMultiplier();
         this.timeRemaining = Math.min(99.9, this.timeRemaining + timeGain);
         this.guard = Math.min(this.maxGuard, this.guard + 1);
@@ -1525,14 +2294,13 @@ export class ZeroSecond3DEngine {
           c.slotBias !== 'any'
             ? c.slotBias
             : (['weapon', 'armor', 'pet'] as GearSlot[])[Math.floor(Math.random() * 3)];
-        const minRar = c.tier === 'legendary' ? 'epic' : c.tier === 'gold' ? 'rare' : 'rare';
+        const minRar = c.tier === 'legendary' ? 'epic' : 'rare';
         const rolled = rollGearLoot(slot, null, c.zoneLevel, this.zeroDepth, this.getTotalLuck(), minRar);
         this.openGearPrompt(rolled, null);
         return;
       }
     }
 
-    // 3. Pick up Dropped Loot Beams
     for (const loot of this.groundLoots) {
       if (loot.prompted) continue;
       if (Math.hypot(this.px - loot.x, this.pz - loot.z) <= 1.85) {
@@ -1542,7 +2310,6 @@ export class ZeroSecond3DEngine {
       }
     }
 
-    // 4. Walk into ZERO Dimension Warp Gate
     if (this.zeroGate && Math.hypot(this.px - this.zeroGate.x, this.pz - this.zeroGate.z) <= 1.6) {
       this.enterZeroNextLayer();
     }
@@ -1553,21 +2320,11 @@ export class ZeroSecond3DEngine {
     this.pendingLootGround = groundLoot;
     this.modalLock = true;
     const current =
-      item.slot === 'weapon'
-        ? this.equippedWeapon
-        : item.slot === 'armor'
-          ? this.equippedArmor
-          : this.equippedPet;
-    this.callbacks.onGearLootPrompt(
-      item,
-      current,
-      this.getSalvageValue(item),
-      this.npcRescued,
-      this.frozenCount
-    );
+      item.slot === 'weapon' ? this.equippedWeapon : item.slot === 'armor' ? this.equippedArmor : this.equippedPet;
+    this.callbacks.onGearLootPrompt(item, current, this.getSalvageValue(item), this.npcRescued, this.frozenCount);
   }
 
-  // ==================== WEAPONS & COMBAT ====================
+  // ==================== WEAPONS & 3-HIT COMBO ATTACKS ====================
   private spawnAnimeSlashFx(x: number, z: number, angle: number, colorNum: number, size: number): void {
     const tex = getAnimeSlashTexture(colorNum);
     const mesh = new THREE.Mesh(
@@ -1603,27 +2360,41 @@ export class ZeroSecond3DEngine {
       unitCubeGeo,
       new THREE.MeshBasicMaterial({ color: colorNum, transparent: true, opacity: 0.95 })
     );
-    beam.scale.set(len, 0.2, 0.26);
+    beam.scale.set(len, 0.22, 0.28);
     beam.position.set((x1 + x2) / 2, 1.05, (z1 + z2) / 2);
     beam.rotation.y = -ang;
     this.scene.add(beam);
-    this.fxList.push({ mesh: beam, life: 0.2, maxLife: 0.2 });
+    this.fxList.push({ mesh: beam, life: 0.22, maxLife: 0.22 });
   }
 
   private performWeaponAttack(target: EnemyEntity): void {
     const spec = WEAPONS[this.equippedWeapon.itemId as WeaponId] || WEAPONS.chrono_twinblade;
     const baseDmg = this.getEffectiveWeaponDamage();
-    const critChance = 0.14 + this.getTotalAffix('critPct') + (this.chipCounts.crit_overdrive || 0) * 0.16;
-    const critMult = 1.75 + (this.chipCounts.crit_overdrive || 0) * 0.45;
-    const extraShots = this.chipCounts.multi_shot || 0;
+    const critChance = 0.16 + this.getTotalAffix('critPct');
+    const critMult = 1.8;
+    const waveLv = this.chipCounts.sakura_waves || 0;
 
-    this.swingAnim = 1.0;
     this.comboStep = (this.comboStep + 1) % 3;
+
+    // Fire piercing Sakura Energy Waves if module unlocked!
+    if (waveLv > 0) {
+      for (let i = 0; i < waveLv; i += 1) {
+        const spread = (i - (waveLv - 1) / 2) * 0.24;
+        this.spawnPlayerBullet(this.facing + spread, Math.round(baseDmg * 0.95), 22, 0xf472b6, false, true, false, 0);
+      }
+    }
 
     if (spec.category === 'melee') {
       const isHeavy = spec.id === 'breaker_greatsword';
       soundEngine.play(isHeavy ? 'heavySlam' : 'slash');
-      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, spec.color, spec.range * 1.9);
+
+      // Trigger distinct 3-hit choreographed 3D skeletal slash pose!
+      if (this.heroAnim === 'none' || this.heroAnim.startsWith('slash')) {
+        this.playHeroAnim(this.comboStep === 0 ? 'slash1' : this.comboStep === 1 ? 'slash2' : 'slash3', this.comboStep === 2 ? 0.34 : 0.24);
+      }
+
+      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, spec.color, spec.range * (this.comboStep === 2 ? 2.25 : 1.9));
+      this.damageCratesInRadius(this.px, this.pz, spec.range);
 
       let hitAny = false;
       for (const e of [...this.enemies]) {
@@ -1631,36 +2402,34 @@ export class ZeroSecond3DEngine {
         if (dist <= spec.range + e.radius) {
           const ang = Math.atan2(e.z - this.pz, e.x - this.px);
           const diff = Math.abs(Math.atan2(Math.sin(ang - this.facing), Math.cos(ang - this.facing)));
-          if (diff <= spec.arcRad * 0.65 || dist < 2.2) {
-            const isCrit = Math.random() < critChance;
-            const dmg = Math.round(baseDmg * (this.comboStep === 2 ? 1.25 : 1) * (isCrit ? critMult : 1));
+          if (this.comboStep === 2 || diff <= spec.arcRad * 0.65 || dist < 2.2) {
+            const isCrit = Math.random() < critChance || this.comboStep === 2;
+            const dmg = Math.round(baseDmg * (this.comboStep === 2 ? 1.35 : 1) * (isCrit ? critMult : 1));
             if (spec.id === 'sakura_katana') e.bleedStacks = Math.min(25, e.bleedStacks + 1);
-            this.applyHitToEnemy(e, dmg, isCrit, isHeavy ? 3.8 : 1.7);
+            this.applyHitToEnemy(e, dmg, isCrit, isHeavy ? 3.8 : 1.8);
             hitAny = true;
           }
         }
       }
       if (hitAny && (isHeavy || this.comboStep === 2)) {
-        this.triggerHitstop(isHeavy ? 0.045 : 0.02);
-        this.triggerShake(0.1, isHeavy ? 0.2 : 0.09);
+        this.triggerHitstop(isHeavy ? 0.045 : 0.025);
+        this.triggerShake(0.11, isHeavy ? 0.22 : 0.11);
       }
-      if (extraShots > 0 || (spec.id === 'chrono_twinblade' && this.comboStep === 2)) {
-        const waveCount = Math.max(1, extraShots);
-        for (let i = 0; i < waveCount; i += 1) {
-          const spread = (i - (waveCount - 1) / 2) * 0.18;
-          this.spawnPlayerBullet(this.facing + spread, Math.round(baseDmg * 0.75), 20, spec.color, false, true, false);
-        }
+      if (spec.id === 'chrono_twinblade' && this.comboStep === 2) {
+        this.spawnPlayerBullet(this.facing, Math.round(baseDmg * 0.9), 21, spec.color, true, true, false, 0);
       }
       return;
     }
 
     if (spec.category === 'chain') {
-      // Hacker Cyber Whip — instant emerald code-lightning hopping between enemies!
       soundEngine.play('skill');
+      if (this.heroAnim === 'none' || this.heroAnim.startsWith('slash')) {
+        this.playHeroAnim(this.comboStep % 2 === 0 ? 'slash1' : 'slash2', 0.24);
+      }
       const hitList = [...this.enemies]
         .filter((e) => Math.hypot(e.x - this.px, e.z - this.pz) <= spec.range + e.radius)
         .sort((a, b) => Math.hypot(a.x - this.px, a.z - this.pz) - Math.hypot(b.x - this.px, b.z - this.pz))
-        .slice(0, 3 + extraShots);
+        .slice(0, 3 + waveLv);
       let prevX = this.px;
       let prevZ = this.pz;
       for (const e of hitList) {
@@ -1675,13 +2444,15 @@ export class ZeroSecond3DEngine {
 
     if (spec.id === 'quantum_railgun') {
       soundEngine.play('skill');
+      this.shootHandToggle = !this.shootHandToggle;
+      if (this.heroAnim === 'none' || this.heroAnim === 'shoot') this.playHeroAnim('shoot', 0.24);
       const dirX = Math.cos(this.facing);
       const dirZ = Math.sin(this.facing);
       const endX = this.px + dirX * spec.range;
       const endZ = this.pz + dirZ * spec.range;
       this.spawnLightningArc(this.px, this.pz, endX, endZ, 0x38bdf8);
       for (const e of [...this.enemies]) {
-        if (this.pointToSegmentDist(e.x, e.z, this.px, this.pz, endX, endZ) <= e.radius + 0.8) {
+        if (this.pointToSegmentDist(e.x, e.z, this.px, this.pz, endX, endZ) <= e.radius + 0.85) {
           const isCrit = Math.random() < critChance;
           this.applyHitToEnemy(e, Math.round(baseDmg * (isCrit ? critMult : 1)), isCrit, 2.2);
         }
@@ -1691,8 +2462,9 @@ export class ZeroSecond3DEngine {
     }
 
     soundEngine.play('shoot');
-    const baseShots = spec.id === 'frost_drones' ? 3 : spec.id === 'gilded_pistols' ? 2 : 1;
-    const totalShots = baseShots + extraShots;
+    this.shootHandToggle = !this.shootHandToggle;
+    if (this.heroAnim === 'none' || this.heroAnim === 'shoot') this.playHeroAnim('shoot', 0.18);
+    const totalShots = (spec.id === 'frost_drones' ? 3 : spec.id === 'gilded_pistols' ? 2 : 1) + (this.comboStep === 2 ? 1 : 0);
     const aimBase = this.manualAim ? this.facing : Math.atan2(target.z - this.pz, target.x - this.px);
     for (let i = 0; i < totalShots; i += 1) {
       const spread = totalShots === 1 ? 0 : (i - (totalShots - 1) / 2) * 0.13;
@@ -1700,11 +2472,12 @@ export class ZeroSecond3DEngine {
       this.spawnPlayerBullet(
         aimBase + spread,
         Math.round(baseDmg * (isCrit ? critMult : 1)),
-        24,
+        25,
         spec.color,
         isCrit,
-        false,
-        spec.id === 'frost_drones'
+        this.comboStep === 2,
+        spec.id === 'frost_drones',
+        0
       );
     }
   }
@@ -1716,13 +2489,11 @@ export class ZeroSecond3DEngine {
     color: number,
     isCrit: boolean,
     pierce: boolean,
-    homing: boolean
+    homing: boolean,
+    aoeRadius: number
   ): void {
-    const mesh = new THREE.Mesh(
-      unitCubeGeo,
-      new THREE.MeshBasicMaterial({ color: isCrit ? 0xfef08a : color })
-    );
-    mesh.scale.set(0.75, 0.24, 0.24);
+    const mesh = new THREE.Mesh(unitCubeGeo, new THREE.MeshBasicMaterial({ color: isCrit ? 0xfef08a : color }));
+    mesh.scale.set(0.8, 0.24, 0.26);
     const sx = this.px + Math.cos(angle) * 0.9;
     const sz = this.pz + Math.sin(angle) * 0.9;
     mesh.position.set(sx, 1.05, sz);
@@ -1735,18 +2506,21 @@ export class ZeroSecond3DEngine {
       y: 1.05,
       z: sz,
       vx: Math.cos(angle) * speed,
+      vy: 0,
       vz: Math.sin(angle) * speed,
       damage,
-      radius: 0.5,
-      life: 1.15,
+      radius: 0.52,
+      life: 1.2,
       isCrit,
       hitIds: new Set<number>(),
       pierce,
       homing,
+      aoeRadius,
+      color,
     });
   }
 
-  // ==================== ENEMIES & 3D BULLET-HELL BARRAGES ====================
+  // ==================== ENEMIES & BULLETS ====================
   private spawnEnemyInZone(
     kind: EnemyEntity['kind'],
     zoneId: ZoneId,
@@ -1807,7 +2581,9 @@ export class ZeroSecond3DEngine {
       bossPhaseIdx: 0,
       bleedStacks: 0,
       bleedTimer: 0.55,
+      chillTimer: 0,
       hitFlash: 0,
+      staggerTilt: 0,
       scoreValue: Math.round(st.score * lvScale),
       goldValue: Math.round(st.gold * (1 + (zoneLevel - 1) * 0.14)),
       timeValue: st.time,
@@ -1826,13 +2602,9 @@ export class ZeroSecond3DEngine {
     timeDamageSec: number,
     color = 0xfb7185
   ): void {
-    const mesh = new THREE.Mesh(
-      bulletSphereGeo,
-      new THREE.MeshBasicMaterial({ color })
-    );
+    const mesh = new THREE.Mesh(bulletSphereGeo, new THREE.MeshBasicMaterial({ color }));
     mesh.position.set(x, 1.0, z);
     this.scene.add(mesh);
-
     this.enemyBullets.push({
       mesh,
       x,
@@ -1849,8 +2621,6 @@ export class ZeroSecond3DEngine {
   private updateEnemyBullets(dt: number): void {
     for (let i = this.enemyBullets.length - 1; i >= 0; i -= 1) {
       const b = this.enemyBullets[i];
-
-      // During Time Stop: bullets freeze dead in midair, and dashing near them charges Unfreeze Burst!
       if (this.timeStopActive) {
         if (!b.grazed && Math.hypot(this.px - b.x, this.pz - b.z) <= 1.8) {
           b.grazed = true;
@@ -1894,13 +2664,22 @@ export class ZeroSecond3DEngine {
       const e = this.enemies[i];
       if (e.hp <= 0) continue;
 
+      if (e.staggerTilt > 0) {
+        e.staggerTilt = Math.max(0, e.staggerTilt - dt * 6);
+        e.rig.body.rotation.x = -e.staggerTilt * 0.35;
+      } else {
+        e.rig.body.rotation.x = 0;
+      }
+
+      if (e.chillTimer > 0) e.chillTimer = Math.max(0, e.chillTimer - dt);
+
       if (e.hitFlash > 0) {
         e.hitFlash -= dt;
         if (e.hitFlash <= 0 && !this.timeStopActive) {
           e.rig.materials.forEach((m, idx) => {
-            m.color.setHex(e.rig.baseColors[idx]);
-            m.emissive.setHex(0x000000);
-            m.emissiveIntensity = 0;
+            m.color.setHex(e.chillTimer > 0 ? 0x7dd3fc : e.rig.baseColors[idx]);
+            m.emissive.setHex(e.chillTimer > 0 ? 0x0284c7 : 0x000000);
+            m.emissiveIntensity = e.chillTimer > 0 ? 0.35 : 0;
           });
         }
       }
@@ -1908,7 +2687,7 @@ export class ZeroSecond3DEngine {
       if (this.timeStopActive) continue;
 
       const dist = Math.hypot(this.px - e.x, this.pz - e.z);
-      if (dist > 25) continue; // Only wake enemies in nearby zones!
+      if (dist > 25) continue;
 
       if (Math.hypot(e.vx, e.vz) > 0.2) {
         const kbNext = this.stepWithCollisions(e.x, e.z, e.vx * dt, e.vz * dt);
@@ -1928,6 +2707,8 @@ export class ZeroSecond3DEngine {
       }
 
       const ang = Math.atan2(this.pz - e.z, this.px - e.x);
+      const chillMult = e.chillTimer > 0 ? 0.55 : 1.0;
+
       if (e.state === 'telegraph') {
         e.stateTimer -= dt;
         e.rig.body.position.y = Math.abs(Math.sin(e.stateTimer * 18)) * 0.22;
@@ -1941,16 +2722,21 @@ export class ZeroSecond3DEngine {
         if (e.stateTimer <= 0) e.state = 'chase';
       } else {
         e.facing = ang;
-        e.attackCooldown -= dt;
+        e.attackCooldown -= dt * chillMult;
         const desiredDist = e.kind === 'sniper' ? 7.5 : e.kind === 'carrier' ? 6.4 : e.radius + 1.5;
 
         if (dist > desiredDist) {
-          const mv = this.stepWithCollisions(e.x, e.z, Math.cos(ang) * e.speed * dt, Math.sin(ang) * e.speed * dt);
+          const mv = this.stepWithCollisions(
+            e.x,
+            e.z,
+            Math.cos(ang) * e.speed * chillMult * dt,
+            Math.sin(ang) * e.speed * chillMult * dt
+          );
           e.x = mv.x;
           e.z = mv.z;
-          e.walkCycle += dt * 11;
-          e.rig.leftLimb.rotation.x = Math.sin(e.walkCycle) * 0.55;
-          e.rig.rightLimb.rotation.x = -Math.sin(e.walkCycle) * 0.55;
+          e.walkCycle += dt * 11 * chillMult;
+          e.rig.leftLimb.rotation.x = Math.sin(e.walkCycle) * 0.6;
+          e.rig.rightLimb.rotation.x = -Math.sin(e.walkCycle) * 0.6;
         }
 
         const triggerRange = e.kind === 'striker' ? 4.8 : e.kind === 'crusher' ? 4.2 : 16;
@@ -1960,7 +2746,7 @@ export class ZeroSecond3DEngine {
       }
 
       e.rig.root.position.set(e.x, 0, e.z);
-      e.rig.body.rotation.y = -e.facing + Math.PI / 2;
+      e.rig.body.rotation.y = Math.PI / 2 - e.facing;
     }
   }
 
@@ -1987,33 +2773,23 @@ export class ZeroSecond3DEngine {
       this.createCircleTelegraph(cx, cz, 3.2, 0.88, timeDmg + 1.2, e.id, () => {
         soundEngine.play('heavySlam');
         this.spawnRingFx(cx, cz, 0xf97316, 3.4, 0.3);
-        // Also sprays 6 shock bullets!
-        for (let k = 0; k < 6; k += 1) {
-          this.spawnEnemyBullet(cx, cz, (k / 6) * Math.PI * 2, 7.2, timeDmg, 0xf97316);
-        }
+        for (let k = 0; k < 6; k += 1) this.spawnEnemyBullet(cx, cz, (k / 6) * Math.PI * 2, 7.2, timeDmg, 0xf97316);
       });
     } else if (e.kind === 'sniper') {
-      // Fires crisp 3-way bullet fan that freezes cleanly in Time Stop!
       e.state = 'recover';
       e.stateTimer = 0.35;
       e.attackCooldown = 2.1;
       soundEngine.play('shoot');
-      for (let k = -1; k <= 1; k += 1) {
-        this.spawnEnemyBullet(e.x, e.z, ang + k * 0.22, 8.8, timeDmg, 0xf43f5e);
-      }
+      for (let k = -1; k <= 1; k += 1) this.spawnEnemyBullet(e.x, e.z, ang + k * 0.22, 8.8, timeDmg, 0xf43f5e);
     } else if (e.kind === 'carrier' || e.kind === 'goldbot') {
-      // Fires 8-way expanding bullet ring!
       e.state = 'recover';
       e.stateTimer = 0.4;
       e.attackCooldown = 2.4;
       soundEngine.play('shoot');
       const count = e.kind === 'goldbot' ? 10 : 8;
       const col = e.kind === 'goldbot' ? 0xfacc15 : 0xe879f9;
-      for (let k = 0; k < count; k += 1) {
-        this.spawnEnemyBullet(e.x, e.z, ang + (k / count) * Math.PI * 2, 6.6, timeDmg, col);
-      }
+      for (let k = 0; k < count; k += 1) this.spawnEnemyBullet(e.x, e.z, ang + (k / count) * Math.PI * 2, 6.6, timeDmg, col);
     } else {
-      // BOSS: Alternates 14-way bullet curtain, triple ⚠️ slam zones, and spiral barrage!
       const phase = e.bossPhaseIdx % 3;
       e.bossPhaseIdx += 1;
       e.attackCooldown = 1.9;
@@ -2021,9 +2797,7 @@ export class ZeroSecond3DEngine {
         soundEngine.play('boss');
         e.state = 'recover';
         e.stateTimer = 0.45;
-        for (let k = 0; k < 14; k += 1) {
-          this.spawnEnemyBullet(e.x, e.z, ang + (k / 14) * Math.PI * 2, 7.6, 5.2, 0xf43f5e);
-        }
+        for (let k = 0; k < 14; k += 1) this.spawnEnemyBullet(e.x, e.z, ang + (k / 14) * Math.PI * 2, 7.6, 5.2, 0xf43f5e);
       } else if (phase === 1) {
         soundEngine.play('warn');
         e.state = 'telegraph';
@@ -2043,9 +2817,7 @@ export class ZeroSecond3DEngine {
         soundEngine.play('shoot');
         e.state = 'recover';
         e.stateTimer = 0.4;
-        for (let k = -3; k <= 3; k += 1) {
-          this.spawnEnemyBullet(e.x, e.z, ang + k * 0.17, 9.6, 5.0, 0xfacc15);
-        }
+        for (let k = -3; k <= 3; k += 1) this.spawnEnemyBullet(e.x, e.z, ang + k * 0.17, 9.6, 5.0, 0xfacc15);
       }
     }
   }
@@ -2061,12 +2833,7 @@ export class ZeroSecond3DEngine {
   ): void {
     const outerMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(radius * 2, radius * 2),
-      new THREE.MeshBasicMaterial({
-        map: getHazardWarningTexture(),
-        transparent: true,
-        opacity: 0.92,
-        depthWrite: false,
-      })
+      new THREE.MeshBasicMaterial({ map: getHazardWarningTexture(), transparent: true, opacity: 0.92, depthWrite: false })
     );
     outerMesh.rotation.x = -Math.PI / 2;
     outerMesh.position.set(x, 0.06, z);
@@ -2165,9 +2932,8 @@ export class ZeroSecond3DEngine {
       if (t.elapsed >= t.duration) {
         t.onExecute?.();
         let hit = false;
-        if (t.kind === 'circle') {
-          hit = Math.hypot(this.px - t.x, this.pz - t.z) <= t.radius + 0.45;
-        } else {
+        if (t.kind === 'circle') hit = Math.hypot(this.px - t.x, this.pz - t.z) <= t.radius + 0.45;
+        else {
           const ex = t.x + Math.cos(t.angle) * t.length;
           const ez = t.z + Math.sin(t.angle) * t.length;
           hit = this.pointToSegmentDist(this.px, this.pz, t.x, t.z, ex, ez) <= t.width * 0.55 + 0.35;
@@ -2193,18 +2959,22 @@ export class ZeroSecond3DEngine {
     for (let i = this.playerProjectiles.length - 1; i >= 0; i -= 1) {
       const p = this.playerProjectiles[i];
       if (p.homing) {
-        const t = this.findNearestEnemy(p.x, p.z, 12);
+        const t = this.findNearestEnemy(p.x, p.z, 13);
         if (t) {
           const desired = Math.atan2(t.z - p.z, t.x - p.x);
-          const spd = Math.hypot(p.vx, p.vz);
-          p.vx += (Math.cos(desired) * spd - p.vx) * Math.min(1, dt * 8);
-          p.vz += (Math.sin(desired) * spd - p.vz) * Math.min(1, dt * 8);
-          p.mesh.rotation.y = -Math.atan2(p.vz, p.vx);
+          const spd = Math.max(18, Math.hypot(p.vx, p.vz));
+          p.vx += (Math.cos(desired) * spd - p.vx) * Math.min(1, dt * 9);
+          p.vz += (Math.sin(desired) * spd - p.vz) * Math.min(1, dt * 9);
+          p.mesh.rotation.y = Math.PI / 2 - Math.atan2(p.vz, p.vx);
         }
       }
       p.life -= dt;
       p.x += p.vx * dt;
       p.z += p.vz * dt;
+      if (p.vy !== 0) {
+        p.vy -= 11 * dt;
+        p.y = Math.max(1.0, p.y + p.vy * dt);
+      }
       p.mesh.position.set(p.x, p.y, p.z);
 
       if (p.life <= 0 || this.hitsObstacle(p.x, p.z, 0.2)) {
@@ -2213,12 +2983,23 @@ export class ZeroSecond3DEngine {
         continue;
       }
 
+      this.damageCratesInRadius(p.x, p.z, 0.6);
+
       let consumed = false;
       for (const e of [...this.enemies]) {
         if (e.hp <= 0 || p.hitIds.has(e.id)) continue;
         if (Math.hypot(e.x - p.x, e.z - p.z) <= e.radius + p.radius) {
           p.hitIds.add(e.id);
-          this.applyHitToEnemy(e, p.damage, p.isCrit, 1.4);
+          if (p.aoeRadius > 0) {
+            this.spawnRingFx(p.x, p.z, p.color, p.aoeRadius, 0.28);
+            for (const o of [...this.enemies]) {
+              if (Math.hypot(o.x - p.x, o.z - p.z) <= p.aoeRadius + o.radius) {
+                this.applyHitToEnemy(o, p.damage, p.isCrit, 1.8, '爆裂飛彈!');
+              }
+            }
+          } else {
+            this.applyHitToEnemy(e, p.damage, p.isCrit, 1.4);
+          }
           if (!p.pierce) {
             this.scene.remove(p.mesh);
             this.playerProjectiles.splice(i, 1);
@@ -2239,22 +3020,7 @@ export class ZeroSecond3DEngine {
     customLabel?: string
   ): void {
     const affixBleed = this.getTotalAffix('bleedBonus');
-    const chipBleed = this.chipCounts.crimson_bleed || 0;
-    if (affixBleed + chipBleed > 0) {
-      e.bleedStacks = Math.min(25, e.bleedStacks + affixBleed + chipBleed);
-    }
-
-    const chainStacks = this.chipCounts.ricochet_shot || 0;
-    if (chainStacks > 0 && !customLabel?.startsWith('連鎖')) {
-      const other = this.enemies.find(
-        (o) => o.id !== e.id && o.hp > 0 && Math.hypot(o.x - e.x, o.z - e.z) <= 5.8
-      );
-      if (other) {
-        const chainDmg = Math.round(damage * (0.42 + chainStacks * 0.15));
-        this.spawnLightningArc(e.x, e.z, other.x, other.z, 0x38bdf8);
-        this.damageEnemy(other, chainDmg, false, 0.8, `連鎖 ${(chainDmg * 12).toLocaleString()}`);
-      }
-    }
+    if (affixBleed > 0) e.bleedStacks = Math.min(25, e.bleedStacks + affixBleed);
     this.damageEnemy(e, damage, isCrit, knockback, customLabel);
   }
 
@@ -2268,10 +3034,16 @@ export class ZeroSecond3DEngine {
     if (e.hp <= 0) return;
     e.hp -= damage;
     e.hitFlash = 0.09;
+    e.staggerTilt = 1.0;
     e.rig.materials.forEach((m) => {
       m.emissive.setHex(0xffffff);
       m.emissiveIntensity = 0.9;
     });
+
+    // Increment Combo Counter!
+    this.comboCount += 1;
+    this.maxCombo = Math.max(this.maxCombo, this.comboCount);
+    this.comboResetTimer = 3.5;
 
     if (knockback > 0 && !this.timeStopActive) {
       const ka = Math.atan2(e.z - this.pz, e.x - this.px);
@@ -2334,13 +3106,11 @@ export class ZeroSecond3DEngine {
     if (idx !== -1) this.enemies.splice(idx, 1);
 
     this.kills += 1;
-    this.score += e.scoreValue;
-    const recharge = 7 + (this.chipCounts.chrono_recharge || 0) * 10;
+    this.score += Math.round(e.scoreValue * (1 + Math.min(1.5, this.comboCount * 0.02)));
+    const recharge = 7 + (this.chipCounts.stop_duration || 0) * 12;
     this.timeStopGauge = Math.min(100, this.timeStopGauge + recharge);
 
-    if (wasBoss || e.kind === 'crusher') {
-      this.guard = Math.min(this.maxGuard, this.guard + 1);
-    }
+    if (wasBoss || e.kind === 'crusher') this.guard = Math.min(this.maxGuard, this.guard + 1);
 
     const goldDrop = Math.round(e.goldValue * this.getGoldMultiplier());
     this.spawnPickup(e.x + 0.45, e.z, 'gold', goldDrop);
@@ -2349,12 +3119,14 @@ export class ZeroSecond3DEngine {
       this.spawnPickup(e.x, e.z - 0.4, 'time', e.timeValue * this.getTimeBonusMultiplier());
     }
 
-    // Random Gear Loot Beam drops from Boss / Elites / Lucky Hacker kills!
-    const dropChance = wasBoss ? 1.0 : e.kind === 'crusher' || e.kind === 'goldbot' ? 0.35 + this.getTotalLuck() * 0.3 : 0.08 + this.getTotalLuck() * 0.14;
+    const dropChance = wasBoss
+      ? 1.0
+      : e.kind === 'crusher' || e.kind === 'goldbot'
+        ? 0.35 + this.getTotalLuck() * 0.3
+        : 0.09 + this.getTotalLuck() * 0.14;
     if (Math.random() < dropChance && this.groundLoots.length < 5) {
       const slot = (['weapon', 'armor', 'pet'] as GearSlot[])[Math.floor(Math.random() * 3)];
-      const minRar = wasBoss ? 'epic' : undefined;
-      this.spawnGroundGearLoot(e.x, e.z, rollGearLoot(slot, null, e.zoneLevel, this.zeroDepth, this.getTotalLuck(), minRar));
+      this.spawnGroundGearLoot(e.x, e.z, rollGearLoot(slot, null, e.zoneLevel, this.zeroDepth, this.getTotalLuck(), wasBoss ? 'epic' : undefined));
     }
 
     if (wasBoss) {
@@ -2397,8 +3169,7 @@ export class ZeroSecond3DEngine {
 
   private updatePickups(dt: number): void {
     const petMagnet = this.equippedPet ? PETS[this.equippedPet.itemId as PetId]?.magnetBonus || 0 : 0;
-    // Extra strong orb suction during Time Stop so scooping orbs in frozen world feels awesome!
-    const magnetDist = (this.timeStopActive ? 7.5 : 5.2) + petMagnet + (this.chipCounts.magnet_field || 0) * 5.0;
+    const magnetDist = (this.timeStopActive ? 7.8 : 5.4) + petMagnet;
 
     for (let i = this.pickups.length - 1; i >= 0; i -= 1) {
       const pk = this.pickups[i];
@@ -2413,7 +3184,7 @@ export class ZeroSecond3DEngine {
       const d = Math.hypot(this.px - pk.x, this.pz - pk.z);
       if (d < magnetDist) {
         const a = Math.atan2(this.pz - pk.z, this.px - pk.x);
-        const pullSpd = this.timeStopActive ? 22 : 16;
+        const pullSpd = this.timeStopActive ? 23 : 17;
         pk.x += Math.cos(a) * pullSpd * dt;
         pk.z += Math.sin(a) * pullSpd * dt;
         pk.mesh.position.set(pk.x, 0.5 + Math.sin(pk.life * 6) * 0.1, pk.z);
@@ -2442,14 +3213,13 @@ export class ZeroSecond3DEngine {
     if (this.xp >= this.xpNeeded) {
       this.xp -= this.xpNeeded;
       this.level += 1;
-      this.xpNeeded = Math.round(this.xpNeeded * 1.3 + 22);
+      this.xpNeeded = Math.round(this.xpNeeded * 1.28 + 20);
       this.rerollCountThisLevel = 0;
       soundEngine.play('levelUp');
       this.openChipSelection();
     }
   }
 
-  // PURE ASCEND TO ZERO RULE: Guard absorbs first; after Guard breaks, hits SUBTRACT REMAINING SECONDS!
   private damagePlayer(timeLossSec: number): void {
     if (this.invulnTimer > 0 || this.timeStopActive) return;
     this.invulnTimer = 1.05;
@@ -2463,9 +3233,7 @@ export class ZeroSecond3DEngine {
       return;
     }
 
-    const armorReduce = this.equippedArmor
-      ? ARMORS[this.equippedArmor.itemId as ArmorId]?.timeLossReductionSec || 0
-      : 0;
+    const armorReduce = this.equippedArmor ? ARMORS[this.equippedArmor.itemId as ArmorId]?.timeLossReductionSec || 0 : 0;
     const actualLoss = Math.max(1.6, Number((timeLossSec - armorReduce).toFixed(1)));
     this.timeRemaining = Math.max(0, this.timeRemaining - actualLoss);
     this.timeDamageHits += 1;
@@ -2474,9 +3242,7 @@ export class ZeroSecond3DEngine {
     this.spawnRingFx(this.px, this.pz, 0xf43f5e, 5.5, 0.34);
     this.spawnFloatingText(this.px, 2.6, this.pz, `-${actualLoss.toFixed(1)}s 扣時!`, '#fb7185', 'crit');
 
-    if (this.timeRemaining <= 0) {
-      this.finishRun('time_up');
-    }
+    if (this.timeRemaining <= 0) this.finishRun('time_up');
     this.emitHud();
   }
 
@@ -2510,6 +3276,7 @@ export class ZeroSecond3DEngine {
       fx.life -= dt;
       if (fx.expandRate) fx.mesh.scale.multiplyScalar(1 + fx.expandRate * dt);
       if (fx.spinZ) fx.mesh.rotation.z += fx.spinZ * dt;
+      if (fx.riseSpeed) fx.mesh.position.y += fx.riseSpeed * dt;
       if (fx.mesh instanceof THREE.Mesh && fx.mesh.material instanceof THREE.Material && 'opacity' in fx.mesh.material) {
         (fx.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, (fx.life / fx.maxLife) * 0.92);
       }
@@ -2529,15 +3296,11 @@ export class ZeroSecond3DEngine {
     }
     if (this.npcPod && !this.npcPod.rescued) {
       const g = this.npcPod.mesh.getObjectByName('npcGlass') as THREE.Mesh | undefined;
-      if (g && g.material instanceof THREE.MeshStandardMaterial) {
-        g.material.emissiveIntensity = 0.45 + Math.sin(t * 3) * 0.25;
-      }
+      if (g && g.material instanceof THREE.MeshStandardMaterial) g.material.emissiveIntensity = 0.45 + Math.sin(t * 3) * 0.25;
     }
     if (this.zeroGate) {
       const v = this.zeroGate.mesh.getObjectByName('portalVortex') as THREE.Mesh | undefined;
-      if (v && v.material instanceof THREE.MeshBasicMaterial) {
-        v.material.opacity = 0.42 + Math.sin(t * 2.5) * 0.16;
-      }
+      if (v && v.material instanceof THREE.MeshBasicMaterial) v.material.opacity = 0.42 + Math.sin(t * 2.5) * 0.16;
     }
     for (const l of this.groundLoots) {
       const cry = l.mesh.getObjectByName('lootCrystal');
@@ -2594,8 +3357,7 @@ export class ZeroSecond3DEngine {
     const h = this.container.clientHeight || window.innerHeight;
     const sx = (v.x * 0.5 + 0.5) * w;
     const sy = (-v.y * 0.5 + 0.5) * h;
-    // Keep world labels cleanly below top HUD bar (sy >= 122) and inside screen width!
-    const visible = v.z < 1 && sx > -40 && sx < w + 40 && sy > 118 && sy < h - 140;
+    const visible = v.z < 1 && sx > -40 && sx < w + 40 && sy > 122 && sy < h - 160;
     return { sx: THREE.MathUtils.clamp(sx, 68, w - 68), sy, visible };
   }
 
@@ -2667,10 +3429,10 @@ export class ZeroSecond3DEngine {
 
   private updateCamera(dt: number, instant: boolean): void {
     const aspect = this.camera.aspect;
-    const zoom = aspect < 0.72 ? 1.46 : aspect < 0.95 ? 1.22 : 1.0;
-    const dist = 16.0 * zoom;
+    const zoom = aspect < 0.72 ? 1.44 : aspect < 0.95 ? 1.2 : 0.98;
+    const dist = 15.8 * zoom;
     const targetX = this.px + dist;
-    const targetY = 19.2 * zoom;
+    const targetY = 18.8 * zoom;
     const targetZ = this.pz + dist;
 
     let shakeX = 0;
@@ -2684,15 +3446,15 @@ export class ZeroSecond3DEngine {
     if (instant) {
       this.camera.position.set(targetX, targetY, targetZ);
     } else {
-      const lerp = 1 - Math.exp(-8.0 * dt);
+      const lerp = 1 - Math.exp(-8.5 * dt);
       this.camera.position.x += (targetX + shakeX - this.camera.position.x) * lerp;
       this.camera.position.y += (targetY - this.camera.position.y) * lerp;
       this.camera.position.z += (targetZ + shakeZ - this.camera.position.z) * lerp;
     }
-    this.camera.lookAt(this.px, 0.55, this.pz);
+    this.camera.lookAt(this.px, 0.7, this.pz);
   }
 
-  private getMoveInput(): { mx: number; mz: number; screenX: number } {
+  private getMoveInput(): { mx: number; mz: number } {
     let sx = this.joyX;
     let sy = this.joyY;
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) sx -= 1;
@@ -2704,7 +3466,7 @@ export class ZeroSecond3DEngine {
       sx /= len;
       sy /= len;
     }
-    return { mx: (sx + sy) * 0.7071, mz: (sy - sx) * 0.7071, screenX: sx };
+    return { mx: (sx + sy) * 0.7071, mz: (sy - sx) * 0.7071 };
   }
 
   private isPointWalkable(x: number, z: number): boolean {
@@ -2739,9 +3501,7 @@ export class ZeroSecond3DEngine {
   }
 
   private resolveAimAngle(maxRange: number): number {
-    if (this.manualAim) {
-      return Math.atan2(this.manualAimWorldZ - this.pz, this.manualAimWorldX - this.px);
-    }
+    if (this.manualAim) return Math.atan2(this.manualAimWorldZ - this.pz, this.manualAimWorldX - this.px);
     const nearest = this.findNearestEnemy(this.px, this.pz, maxRange);
     return nearest ? Math.atan2(nearest.z - this.pz, nearest.x - this.px) : this.facing;
   }
@@ -2778,42 +3538,39 @@ export class ZeroSecond3DEngine {
 
   private getTotalLuck(): number {
     const armorLuck = this.equippedArmor ? ARMORS[this.equippedArmor.itemId as ArmorId]?.luckBonus || 0 : 0;
-    return (
-      this.avatar.luckBonus +
-      armorLuck +
-      this.getTotalAffix('luckBonus') +
-      this.metaLevels.goldBoostLevel * 0.04 +
-      (this.chipCounts.gold_power || 0) * 0.14
-    );
+    return this.avatar.luckBonus + armorLuck + this.getTotalAffix('luckBonus') + this.metaLevels.goldBoostLevel * 0.04;
   }
 
   private getEffectiveWeaponDamage(): number {
     const metaMult = 1 + this.metaLevels.damageLevel * 0.12;
-    const goldPowerMult = 1 + (this.chipCounts.gold_power || 0) * Math.floor(this.gold / 60) * 0.07;
     const affixDmg = 1 + this.getTotalAffix('damagePct');
-    const levelMult = 1 + (this.level - 1) * 0.09;
-    return Math.round(this.equippedWeapon.baseValue * metaMult * goldPowerMult * affixDmg * levelMult);
+    const levelMult = 1 + (this.level - 1) * 0.1;
+    return Math.round(this.equippedWeapon.baseValue * metaMult * affixDmg * levelMult);
   }
 
   private getEffectiveAttackCooldownMs(): number {
     const baseCd = this.equippedWeapon.attackCooldownMs || 300;
-    const rapid = Math.pow(0.82, this.chipCounts.rapid_trigger || 0);
-    return Math.max(105, Math.round(baseCd * rapid));
+    const rapid = Math.pow(0.78, this.chipCounts.rapid_trigger || 0);
+    return Math.max(100, Math.round(baseCd * rapid));
   }
 
   private getGoldMultiplier(): number {
     const petGold = this.equippedPet ? (PETS[this.equippedPet.itemId as PetId]?.goldBonusPct || 0) / 100 : 0;
-    return (
-      this.avatar.goldMult +
-      petGold +
-      this.metaLevels.goldBoostLevel * 0.15 +
-      (this.chipCounts.gold_power || 0) * 0.35 +
-      this.getTotalAffix('goldBonusPct')
-    );
+    return this.avatar.goldMult + petGold + this.metaLevels.goldBoostLevel * 0.15 + this.getTotalAffix('goldBonusPct');
   }
 
   private getTimeBonusMultiplier(): number {
-    return 1 + (this.chipCounts.time_vampire || 0) * 0.3 + this.getTotalAffix('timeDropPct');
+    return 1 + (this.chipCounts.rapid_trigger || 0) * 0.2 + this.getTotalAffix('timeDropPct');
+  }
+
+  private getComboRank(hits: number): string {
+    if (hits >= 50) return 'ZERO';
+    if (hits >= 35) return 'SS';
+    if (hits >= 22) return 'S';
+    if (hits >= 14) return 'A';
+    if (hits >= 8) return 'B';
+    if (hits >= 4) return 'C';
+    return 'D';
   }
 
   private triggerHitstop(duration: number): void {
@@ -2839,6 +3596,10 @@ export class ZeroSecond3DEngine {
     for (const b of this.enemyBullets) this.scene.remove(b.mesh);
     for (const t of this.telegraphs) this.scene.remove(t.outerMesh, t.fillMesh);
     for (const p of this.playerProjectiles) this.scene.remove(p.mesh);
+    for (const f of this.fallingStrikes) this.scene.remove(f.mesh);
+    for (const bh of this.blackHoles) this.scene.remove(bh.mesh);
+    for (const cl of this.clones) this.scene.remove(cl.mesh);
+    for (const cr of this.crates) this.scene.remove(cr.mesh);
     for (const c of this.chests) {
       if (!c.opened) this.scene.remove(c.mesh);
       c.labelEl.remove();
@@ -2866,6 +3627,10 @@ export class ZeroSecond3DEngine {
     this.enemyBullets = [];
     this.telegraphs = [];
     this.playerProjectiles = [];
+    this.fallingStrikes = [];
+    this.blackHoles = [];
+    this.clones = [];
+    this.crates = [];
     this.chests = [];
     this.groundLoots = [];
     this.pickups = [];
@@ -2883,6 +3648,13 @@ export class ZeroSecond3DEngine {
       this.zeroGate && Math.hypot(this.px - this.zeroGate.x, this.pz - this.zeroGate.z) <= 4.2
     );
 
+    const activeSkills: ActiveSkillBadge[] = Object.entries(this.chipCounts)
+      .map(([id, lv]) => {
+        const spec = TECH_CHIPS.find((c) => c.id === id);
+        return { id, icon: spec?.icon || '✦', name: spec?.name || id, level: lv };
+      })
+      .slice(0, 6);
+
     this.callbacks.onHudUpdate({
       timeRemaining: Math.max(0, this.timeRemaining),
       maxTime: this.maxTime,
@@ -2898,15 +3670,20 @@ export class ZeroSecond3DEngine {
       xp: this.xp,
       xpNeeded: this.xpNeeded,
       level: this.level,
+      comboCount: this.comboCount,
+      comboRank: this.getComboRank(this.comboCount),
       timeStopActive: this.timeStopActive,
       timeStopGauge: this.timeStopGauge,
       unfreezeChargePct: Math.round(this.unfreezeCharge),
       dashCdRatio: this.timeStopActive ? 0 : Math.max(0, this.dashCooldown),
-      tacticalCdSec: this.tacticalCd,
+      skill1CdSec: this.skill1Cd,
+      skill2CdSec: this.skill2Cd,
+      skill3CdSec: this.skill3Cd,
       manualAim: this.manualAim,
       equippedWeapon: this.equippedWeapon,
       equippedArmor: this.equippedArmor,
       equippedPet: this.equippedPet,
+      activeSkills,
       npcRescued: this.npcRescued,
       frozenCount: this.frozenCount,
       bossName: bossNearby
@@ -2949,6 +3726,7 @@ export class ZeroSecond3DEngine {
       finalWeaponName: this.equippedWeapon.name,
       frozenCount: this.frozenCount,
       npcRescuedThisRun: this.npcRescuedThisRun,
+      maxCombo: this.maxCombo,
       reason,
     };
     this.callbacks.onRunOver(summary);

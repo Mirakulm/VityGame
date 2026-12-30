@@ -19,7 +19,7 @@
       <!-- Time-Stop Screen Vignette -->
       <div id="timestop-vignette" class="timestop-vignette hidden" aria-hidden="true"></div>
 
-      <!-- Anime Character Cut-In Banner (Unfreeze Avatar Burst!) -->
+      <!-- Anime Character Cut-In Banner (Unfreeze Burst & Skill 3 Ultimate!) -->
       <div id="cutin-overlay" class="cutin-overlay hidden" aria-hidden="true">
         <div class="cutin-slash-bg"></div>
         <img id="cutin-img" class="cutin-portrait" src="/art/hero_chrono.png" alt="" />
@@ -29,7 +29,7 @@
         </div>
       </div>
 
-      <!-- Portrait Two-Thumb Cyber-Gold In-Game HUD -->
+      <!-- Portrait Two-Thumb Cyber-Gold Action-RPG HUD -->
       <div id="hud" class="hud hidden">
         <div class="hud-top-stack">
           <div class="hud-top">
@@ -39,7 +39,7 @@
                 <div class="wave-badge" id="hud-zone">LV.1 外廳</div>
                 <div class="room-sub-line">
                   <span id="hud-gold" class="mini-gold">◆ 0</span>
-                  <span id="hud-kills" class="enemies-pill">擊殺 0</span>
+                  <span id="hud-kills" class="enemies-pill">☠ 0</span>
                 </div>
                 <div class="hp-row" id="hud-guard-row" aria-label="防護盾格數"></div>
               </div>
@@ -72,6 +72,9 @@
             </div>
           </div>
 
+          <!-- Active 3D Roguelike Skill Modules Bar -->
+          <div id="hud-skills-strip" class="hud-skills-strip hidden"></div>
+
           <!-- Boss HP Bar -->
           <div id="boss-hp-wrap" class="boss-hp-wrap hidden">
             <div class="boss-hp-label" id="boss-hp-name">LV.10 BOSS・零秒審判機</div>
@@ -81,6 +84,12 @@
           </div>
         </div>
 
+        <!-- Live Combo Rank Counter -->
+        <div id="hud-combo-box" class="combo-box hidden">
+          <div class="combo-rank" id="hud-combo-rank">S</div>
+          <div class="combo-hits" id="hud-combo-hits">18 HIT!</div>
+        </div>
+
         <div id="hud-banner" class="hud-banner hidden"></div>
 
         <!-- Quick ZERO Dimension Warp Prompt -->
@@ -88,7 +97,7 @@
           <button id="btn-enter-portal" class="portal-enter-btn" type="button">🌌 進入 ZERO 次元下一層</button>
         </div>
 
-        <!-- Portrait Two-Thumb Ergonomic Control Dock -->
+        <!-- Portrait Two-Thumb Ergonomic Action-RPG Control Dock -->
         <div class="portrait-dock">
           <div id="joystick-zone" class="joystick-zone" aria-label="左手移動搖桿">
             <div id="joy-ring" class="joy-ring">
@@ -98,11 +107,22 @@
           </div>
 
           <div class="right-thumb-cluster">
+            <!-- 3 Distinct Active Action Skills -->
             <div class="skill-row">
-              <button id="btn-tactical" class="skill-btn s1" type="button" aria-label="化身超頻技">
-                <span class="skill-icon" id="tactical-icon">⚡</span>
-                <span class="skill-name" id="tactical-name">閃斬</span>
-                <span class="skill-cd hidden" id="tactical-cd"></span>
+              <button id="btn-skill1" class="skill-btn s1" type="button" aria-label="主動技一">
+                <span class="skill-icon" id="skill1-icon">⚡</span>
+                <span class="skill-name" id="skill1-name">閃斬</span>
+                <span class="skill-cd hidden" id="skill1-cd"></span>
+              </button>
+              <button id="btn-skill2" class="skill-btn s2" type="button" aria-label="主動技二">
+                <span class="skill-icon" id="skill2-icon">🌀</span>
+                <span class="skill-name" id="skill2-name">旋風</span>
+                <span class="skill-cd hidden" id="skill2-cd"></span>
+              </button>
+              <button id="btn-skill3" class="skill-btn s3" type="button" aria-label="終極超載大招">
+                <span class="skill-icon" id="skill3-icon">☄️</span>
+                <span class="skill-name" id="skill3-name">劍雨</span>
+                <span class="skill-cd hidden" id="skill3-cd"></span>
               </button>
             </div>
 
@@ -127,13 +147,12 @@
       <!-- Underground Bunker / Hangar Overlay -->
       <div id="hangar-overlay" class="overlay">
         <div class="hangar-shell">
-          <!-- Hero Key Art Banner -->
           <div class="hero-keyart-card">
             <img class="keyart-img" src="/art/keyart_banner.jpg" alt="零秒行動 ZERO SECOND 主視覺" />
             <div class="keyart-gradient"></div>
             <div class="keyart-overlay-content">
               <div class="brand-block">
-                <span class="brand-kicker">v4.0 正統時停解凍爆發・固定5區刷寶</span>
+                <span class="brand-kicker">v5.0 全關節 3D 動作骨架・16 招專屬技能＋10 種 3D 構築大招</span>
                 <h1 class="brand-title">零秒行動 <span>ZERO SECOND</span></h1>
               </div>
               <div class="auth-block" id="auth-block">
@@ -178,13 +197,13 @@
           <section id="tab-play" class="tab-panel active">
             <div id="permanent-loadout-strip" class="perm-loadout-strip"></div>
             <div class="section-caption">
-              切換化身免重練！時停中「無消耗衝刺繞背・開寶箱」，解除瞬間引爆專屬化身大招：
+              每位化身擁有 3 招立體動作技能＋解凍終極爆發，升級還可疊加飛劍、落雷、導彈、黑洞、殘影分身：
             </div>
             <div id="avatar-grid" class="avatar-grid"></div>
             <div class="launch-bar">
               <button id="btn-start-game" class="primary-cta" type="button">
                 <span>進入 5 區實驗室（30.0 秒挑戰）</span>
-                <small>固定地圖自由越級・秒數即血量・免登入即玩</small>
+                <small>全 3D 骨架動作・3 主動技＋時停解凍爆發・免登入即玩</small>
               </button>
             </div>
           </section>
@@ -215,7 +234,7 @@
         </div>
       </div>
 
-      <!-- Gear Loot Compare Modal (Equip / Freeze to Cryo Vault / Salvage) -->
+      <!-- Gear Loot Compare Modal -->
       <div id="loot-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="拾取隨機詞條裝備">
         <div class="modal-card compact-modal loot-modal-card">
           <span class="modal-kicker" id="loot-kicker">GEAR DROP・倒數已自動暫停</span>
@@ -229,15 +248,15 @@
         </div>
       </div>
 
-      <!-- Tech Chip Selection Modal (Auto-pauses countdown!) -->
-      <div id="chip-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="選擇技術晶片">
+      <!-- Visual 3D Skill Module Selection Modal -->
+      <div id="chip-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="選擇構築技能模組">
         <div class="modal-card chip-modal-card">
           <div class="modal-header">
             <div>
-              <span class="modal-kicker">LEVEL UP・倒數自動暫停</span>
-              <h2 class="modal-title">三選一技術晶片</h2>
+              <span class="modal-kicker">SKILL MODULE・升級自動暫停</span>
+              <h2 class="modal-title">解鎖／進化 3D 構築技能</h2>
             </div>
-            <button id="btn-reroll-chips" class="reroll-btn" type="button">重洗詞綴 (◆ 25)</button>
+            <button id="btn-reroll-chips" class="reroll-btn" type="button">重洗技能 (◆ 25)</button>
           </div>
           <div id="chip-options" class="chip-options"></div>
         </div>
@@ -248,7 +267,7 @@
         <div class="modal-card compact-modal">
           <h2 class="modal-title">行動已暫停</h2>
           <p class="modal-desc">
-            操作提示：左手搖桿／WASD 移動、空白鍵時停／解凍爆發、Shift 衝刺（時停中免費連衝！）、J 超頻技、M 切換自動／手動瞄準。
+            鍵盤操作：WASD 移動、空白鍵時停／解凍爆發、Shift 衝刺（時停零冷卻）、J / K / L（或 1 / 2 / 3）施放 3 招主動技能、M 切換自動／手動瞄準。
           </p>
           <div class="modal-actions-stack">
             <button id="btn-resume" class="primary-cta" type="button">繼續行動</button>

@@ -370,8 +370,8 @@ body,
 .room-sub-line {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 0.74rem;
+  gap: 5px;
+  font-size: 0.7rem;
   font-weight: 800;
   white-space: nowrap;
 }
@@ -412,7 +412,7 @@ body,
   display: flex;
   flex-direction: column;
   align-items: center;
-  min-width: clamp(98px, 26vw, 140px);
+  min-width: clamp(96px, 25vw, 138px);
   padding: 4px 10px 6px;
   background: rgba(6, 10, 20, 0.94);
   border: 1.5px solid var(--border-gold);
@@ -446,7 +446,7 @@ body,
 .timer-value {
   font-family: ui-monospace, 'SFMono-Regular', monospace;
   font-variant-numeric: tabular-nums;
-  font-size: clamp(1.7rem, 6vw, 2.35rem);
+  font-size: clamp(1.68rem, 5.8vw, 2.3rem);
   line-height: 1.04;
   font-weight: 900;
   color: #ffffff;
@@ -542,7 +542,6 @@ body,
   font-weight: 800;
 }
 
-/* Fixed XP bar height so text NEVER clips! */
 .xp-bar-track {
   position: relative;
   flex: 1;
@@ -570,6 +569,63 @@ body,
   font-weight: 900;
   text-shadow: 0 1px 3px #000;
   white-space: nowrap;
+}
+
+.hud-skills-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: calc(100% - 82px);
+}
+
+.active-skill-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(250, 204, 21, 0.55);
+  border-radius: 5px;
+  font-size: 0.68rem;
+  font-weight: 900;
+  color: #fef08a;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+.combo-box {
+  position: fixed;
+  right: 12px;
+  top: 40%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  pointer-events: none;
+  z-index: 12;
+  text-shadow:
+    -2px -2px 0 #020617,
+    2px 2px 0 #020617,
+    0 0 16px rgba(250, 204, 21, 0.75);
+}
+
+.combo-rank {
+  font-family: ui-monospace, monospace;
+  font-size: 2.05rem;
+  font-weight: 900;
+  line-height: 0.95;
+  color: var(--gold);
+  font-style: italic;
+}
+
+.combo-hits {
+  font-family: ui-monospace, monospace;
+  font-size: 0.88rem;
+  font-weight: 900;
+  color: #ffffff;
+  background: rgba(15, 23, 42, 0.82);
+  border-right: 3px solid var(--gold);
+  padding: 2px 7px;
+  margin-top: 2px;
 }
 
 .boss-hp-wrap {
@@ -610,7 +666,7 @@ body,
   background: rgba(8, 12, 24, 0.95);
   border: 2px solid var(--gold);
   color: #fef3c7;
-  font-size: clamp(0.86rem, 3.5vw, 1.12rem);
+  font-size: clamp(0.84rem, 3.4vw, 1.08rem);
   font-weight: 900;
   text-align: center;
   max-width: 90vw;
@@ -646,8 +702,8 @@ body,
 .joystick-zone {
   pointer-events: auto;
   position: relative;
-  width: clamp(138px, 43vw, 195px);
-  height: clamp(146px, 22vh, 178px);
+  width: clamp(134px, 40vw, 186px);
+  height: clamp(144px, 21vh, 174px);
   border-radius: 18px;
   background: radial-gradient(circle at center, rgba(250, 204, 21, 0.06), rgba(5, 8, 17, 0.3));
   border: 1px dashed rgba(250, 204, 21, 0.3);
@@ -660,8 +716,8 @@ body,
 
 .joy-ring {
   position: relative;
-  width: 100px;
-  height: 100px;
+  width: 96px;
+  height: 96px;
   border-radius: 50%;
   border: 2px solid rgba(250, 204, 21, 0.65);
   background: rgba(8, 13, 26, 0.5);
@@ -670,8 +726,8 @@ body,
 }
 
 .joy-knob {
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   border-radius: 50%;
   background: radial-gradient(circle at 30% 30%, #fef08a, #ca8a04);
   border: 2px solid #ffffff;
@@ -682,7 +738,7 @@ body,
 .joy-hint {
   position: absolute;
   bottom: 6px;
-  font-size: 0.68rem;
+  font-size: 0.66rem;
   font-weight: 700;
   color: rgba(226, 232, 240, 0.78);
 }
@@ -692,20 +748,25 @@ body,
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 10px;
+  gap: 8px;
 }
 
-.skill-row,
+.skill-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
 .core-row {
   display: flex;
   align-items: flex-end;
-  gap: 12px;
+  gap: 11px;
 }
 
 .skill-btn {
   position: relative;
-  width: 66px;
-  height: 66px;
+  width: 58px;
+  height: 58px;
   border-radius: 14px;
   border: 2px solid var(--cyan);
   background: linear-gradient(155deg, rgba(14, 116, 144, 0.92), rgba(8, 13, 26, 0.96));
@@ -719,7 +780,18 @@ body,
   overflow: hidden;
 }
 
-.skill-btn:active { transform: scale(0.92); }
+.skill-btn.s2 {
+  border-color: #c084fc;
+  background: linear-gradient(155deg, rgba(107, 33, 168, 0.92), rgba(15, 10, 32, 0.96));
+}
+
+.skill-btn.s3 {
+  border-color: var(--gold);
+  background: linear-gradient(155deg, rgba(190, 18, 60, 0.94), rgba(32, 12, 24, 0.98));
+  box-shadow: 0 0 18px rgba(250, 204, 21, 0.35);
+}
+
+.skill-btn:active { transform: scale(0.91); }
 
 .skill-btn.cooling,
 .skill-btn.frozen-locked {
@@ -727,8 +799,8 @@ body,
   border-color: rgba(148, 163, 184, 0.45);
 }
 
-.skill-icon { font-size: 1.25rem; line-height: 1; }
-.skill-name { font-size: 0.7rem; font-weight: 900; margin-top: 2px; }
+.skill-icon { font-size: 1.18rem; line-height: 1; }
+.skill-name { font-size: 0.66rem; font-weight: 900; margin-top: 2px; }
 
 .skill-cd {
   position: absolute;
@@ -737,7 +809,7 @@ body,
   display: grid;
   place-items: center;
   font-family: ui-monospace, monospace;
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   font-weight: 900;
   color: var(--gold);
 }

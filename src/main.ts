@@ -80,6 +80,10 @@ const hudArmorPill = document.getElementById('hud-armor-pill') as HTMLElement;
 const hudPetPill = document.getElementById('hud-pet-pill') as HTMLElement;
 const hudXpFill = document.getElementById('hud-xp-fill') as HTMLElement;
 const hudXpText = document.getElementById('hud-xp-text') as HTMLElement;
+const hudSkillsStrip = document.getElementById('hud-skills-strip') as HTMLElement;
+const hudComboBox = document.getElementById('hud-combo-box') as HTMLElement;
+const hudComboRank = document.getElementById('hud-combo-rank') as HTMLElement;
+const hudComboHits = document.getElementById('hud-combo-hits') as HTMLElement;
 const bossHpWrap = document.getElementById('boss-hp-wrap') as HTMLElement;
 const bossHpName = document.getElementById('boss-hp-name') as HTMLElement;
 const bossHpFill = document.getElementById('boss-hp-fill') as HTMLElement;
@@ -97,10 +101,22 @@ const joyKnob = document.getElementById('joy-knob') as HTMLElement;
 const btnAimToggle = document.getElementById('btn-aim-toggle') as HTMLButtonElement;
 const btnMute = document.getElementById('btn-mute') as HTMLButtonElement;
 const btnPause = document.getElementById('btn-pause') as HTMLButtonElement;
-const btnTactical = document.getElementById('btn-tactical') as HTMLButtonElement;
-const tacticalIcon = document.getElementById('tactical-icon') as HTMLElement;
-const tacticalName = document.getElementById('tactical-name') as HTMLElement;
-const tacticalCdEl = document.getElementById('tactical-cd') as HTMLElement;
+
+const btnSkill1 = document.getElementById('btn-skill1') as HTMLButtonElement;
+const skill1Icon = document.getElementById('skill1-icon') as HTMLElement;
+const skill1Name = document.getElementById('skill1-name') as HTMLElement;
+const skill1CdEl = document.getElementById('skill1-cd') as HTMLElement;
+
+const btnSkill2 = document.getElementById('btn-skill2') as HTMLButtonElement;
+const skill2Icon = document.getElementById('skill2-icon') as HTMLElement;
+const skill2Name = document.getElementById('skill2-name') as HTMLElement;
+const skill2CdEl = document.getElementById('skill2-cd') as HTMLElement;
+
+const btnSkill3 = document.getElementById('btn-skill3') as HTMLButtonElement;
+const skill3Icon = document.getElementById('skill3-icon') as HTMLElement;
+const skill3Name = document.getElementById('skill3-name') as HTMLElement;
+const skill3CdEl = document.getElementById('skill3-cd') as HTMLElement;
+
 const btnDash = document.getElementById('btn-dash') as HTMLButtonElement;
 const dashMainText = document.getElementById('dash-main-text') as HTMLElement;
 const dashCdText = document.getElementById('dash-cd-text') as HTMLElement;
@@ -248,12 +264,9 @@ function drawMinimap(data: MinimapData): void {
   const w = minimapCanvas.width;
   const h = minimapCanvas.height;
   ctx.clearRect(0, 0, w, h);
-
-  // Subtle radar background
   ctx.fillStyle = 'rgba(6, 12, 24, 0.92)';
   ctx.fillRect(0, 0, w, h);
 
-  // Map world (wx, wz) onto camera-aligned 2D radar where UP = BOSS (-24,-24)
   const toRadar = (wx: number, wz: number): [number, number] => {
     const relX = wx + 5;
     const relZ = wz + 8;
@@ -262,7 +275,6 @@ function drawMinimap(data: MinimapData): void {
     return [w / 2 + rx * 0.85, h / 2 + ry * 0.85 + 3];
   };
 
-  // Draw the 5 fixed sectors as tilted diamonds matching 45° isometric view!
   for (const z of MAP_ZONES) {
     const [cx, cy] = toRadar(z.cx, z.cz);
     const active = data.zoneId === z.id;
@@ -278,14 +290,12 @@ function drawMinimap(data: MinimapData): void {
     ctx.restore();
   }
 
-  // Unopened chests (gold dots)
   for (const c of data.chests) {
     const [cx, cy] = toRadar(c.x, c.z);
     ctx.fillStyle = c.tier === 'legendary' ? '#facc15' : c.tier === 'gold' ? '#e879f9' : '#38bdf8';
     ctx.fillRect(cx - 1.5, cy - 1.5, 3, 3);
   }
 
-  // Trapped NPC Nova beacon (bright emerald)
   if (data.npcPos) {
     const [nx, ny] = toRadar(data.npcPos.x, data.npcPos.z);
     ctx.fillStyle = '#34d399';
@@ -294,7 +304,6 @@ function drawMinimap(data: MinimapData): void {
     ctx.fill();
   }
 
-  // Boss marker (crimson)
   if (data.bossPos) {
     const [bx, by] = toRadar(data.bossPos.x, data.bossPos.z);
     ctx.fillStyle = '#fb7185';
@@ -303,7 +312,6 @@ function drawMinimap(data: MinimapData): void {
     ctx.fill();
   }
 
-  // ZERO Warp Gate (violet)
   if (data.zeroGatePos) {
     const [gx, gy] = toRadar(data.zeroGatePos.x, data.zeroGatePos.z);
     ctx.fillStyle = '#e879f9';
@@ -312,7 +320,6 @@ function drawMinimap(data: MinimapData): void {
     ctx.fill();
   }
 
-  // Player dot (bright white-cyan)
   const [px, py] = toRadar(data.px, data.pz);
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
@@ -323,7 +330,7 @@ function drawMinimap(data: MinimapData): void {
   ctx.stroke();
 }
 
-// ==================== HANGAR & CRYO VAULT RENDERING ====================
+// ==================== HANGAR & CRYO VAULT ====================
 function renderProfileStrip(): void {
   profileGoldEl.textContent = String(getAvailableGold());
   profileBestScoreEl.textContent = String(currentProfile?.bestScore ?? 0);
@@ -358,7 +365,6 @@ function renderPermanentLoadoutStrip(): void {
 function renderAvatars(): void {
   avatarGrid.innerHTML = '';
   for (const av of AVATARS) {
-    const starter = WEAPONS[av.starterWeapon];
     const card = document.createElement('button');
     card.type = 'button';
     card.className = `avatar-card${selectedAvatar === av.id ? ' selected' : ''}`;
@@ -372,19 +378,17 @@ function renderAvatars(): void {
         </div>
       </div>
       <div class="avatar-skills-preview">
-        <span class="mini-skill-chip">${starter.icon} ${starter.name}</span>
-        <span class="mini-skill-chip">${av.tacticalSkill.icon} ${av.tacticalSkill.name}</span>
-        <span class="mini-skill-chip">幸運 +${Math.round(av.luckBonus * 100)}%</span>
+        <span class="mini-skill-chip">${av.skill1.icon} ${av.skill1.name}</span>
+        <span class="mini-skill-chip">${av.skill2.icon} ${av.skill2.name}</span>
+        <span class="mini-skill-chip">${av.skill3.icon} ${av.skill3.name}</span>
       </div>
-      <div class="avatar-passive">💥 解凍爆發「${av.unfreezeSkillName}」：${av.unfreezeSkillDesc}</div>
+      <div class="avatar-passive">💥 解凍必殺「${av.unfreezeSkillName}」：${av.unfreezeSkillDesc}</div>
     `;
     card.addEventListener('click', () => {
       selectedAvatar = av.id;
       renderAvatars();
       syncHeroVisuals();
-      if (currentUser) {
-        saveSelectedAvatar(av.id).catch((err) => console.error(err));
-      }
+      if (currentUser) saveSelectedAvatar(av.id).catch((err) => console.error(err));
     });
     avatarGrid.appendChild(card);
   }
@@ -403,11 +407,10 @@ function renderVaultTab(): void {
     vaultNpcBanner.className = 'vault-npc-banner locked';
     vaultNpcBanner.innerHTML = `
       <strong>🆘 冷凍裝備庫尚未解鎖</strong><br/>
-      開局往左上方進入 <strong>LV.3 軍械研究區</strong>（小地圖綠色光點），靠近解救受困的冷凍師・諾娃（時停衝刺也能直接救！），即可永久開啟冷凍存倉與永久化功能！
+      開局往左上方進入 <strong>LV.3 軍械研究區</strong>（小地圖綠色光點），靠近解救受困的冷凍師・諾娃（時停免費連衝也能直接救！），即可永久開啟冷凍存倉與永久化功能！
     `;
   }
 
-  // Permanent gear grid
   permanentGearGrid.innerHTML = '';
   if (currentVault.permanentGear.length === 0) {
     permanentGearGrid.innerHTML =
@@ -471,7 +474,6 @@ function renderVaultTab(): void {
     }
   }
 
-  // Frozen gear grid
   frozenGearGrid.innerHTML = '';
   const availGold = getAvailableGold();
   if (currentVault.frozenGear.length === 0) {
@@ -549,8 +551,12 @@ function renderVaultTab(): void {
 function syncHeroVisuals(): void {
   const av = getAvatarById(selectedAvatar);
   hudHeroThumb.src = av.portraitUrl;
-  tacticalIcon.textContent = av.tacticalSkill.icon;
-  tacticalName.textContent = av.tacticalSkill.shortName;
+  skill1Icon.textContent = av.skill1.icon;
+  skill1Name.textContent = av.skill1.shortName;
+  skill2Icon.textContent = av.skill2.icon;
+  skill2Name.textContent = av.skill2.shortName;
+  skill3Icon.textContent = av.skill3.icon;
+  skill3Name.textContent = av.skill3.shortName;
 }
 
 function renderUpgrades(): void {
@@ -587,9 +593,8 @@ function renderUpgrades(): void {
       buyBtn.disabled = true;
       try {
         const res = await buyMetaUpgrade(spec.key);
-        if (!res.ok) {
-          showAuthBanner(res.message, Boolean(res.needsStandaloneBrowser));
-        } else {
+        if (!res.ok) showAuthBanner(res.message, Boolean(res.needsStandaloneBrowser));
+        else {
           clearAuthBanner();
           soundEngine.play('levelUp');
         }
@@ -682,6 +687,26 @@ function renderTacticsLogs(): void {
 }
 
 // ==================== IN-GAME HUD ====================
+function updateSkillButtonUi(
+  btn: HTMLButtonElement,
+  cdEl: HTMLElement,
+  cdSec: number,
+  timeStopActive: boolean
+): void {
+  const cooling = cdSec > 0.05;
+  btn.classList.toggle('frozen-locked', timeStopActive);
+  btn.classList.toggle('cooling', !timeStopActive && cooling);
+  if (timeStopActive) {
+    cdEl.classList.remove('hidden');
+    cdEl.textContent = '蓄勢';
+  } else if (cooling) {
+    cdEl.classList.remove('hidden');
+    cdEl.textContent = cdSec.toFixed(1);
+  } else {
+    cdEl.classList.add('hidden');
+  }
+}
+
 function renderHud(hud: HudSnapshot): void {
   hudTimer.textContent = hud.timeRemaining.toFixed(1);
   hudTimerCard.classList.toggle('frozen', hud.timeStopActive);
@@ -692,7 +717,7 @@ function renderHud(hud: HudSnapshot): void {
   hudZone.textContent = hud.zeroDepth > 0 ? `Z${hud.zeroDepth}・${hud.zoneShort}` : hud.zoneShort;
   hudZone.classList.toggle('zero-dim', hud.zeroDepth > 0 || hud.zoneLevel >= 10);
   hudGold.textContent = `◆ ${hud.gold}`;
-  hudKills.textContent = `擊殺 ${hud.kills}`;
+  hudKills.textContent = `☠ ${hud.kills}`;
 
   hudGuardRow.innerHTML = '';
   for (let i = 0; i < hud.maxGuard; i += 1) {
@@ -729,6 +754,31 @@ function renderHud(hud: HudSnapshot): void {
   hudXpFill.style.width = `${xpPct}%`;
   hudXpText.textContent = `LV.${hud.level} ・ ${hud.score.toLocaleString()} PTS`;
 
+  // Active 3D Roguelike Skill Badges Strip
+  if (hud.activeSkills.length > 0) {
+    hudSkillsStrip.classList.remove('hidden');
+    hudSkillsStrip.innerHTML = hud.activeSkills
+      .map((s) => `<span class="active-skill-badge">${s.icon} LV.${s.level}</span>`)
+      .join('');
+  } else {
+    hudSkillsStrip.classList.add('hidden');
+  }
+
+  // Dynamic Combo Rank Counter
+  if (hud.comboCount >= 3) {
+    hudComboBox.classList.remove('hidden');
+    hudComboRank.textContent = hud.comboRank;
+    hudComboRank.style.color =
+      hud.comboRank === 'ZERO'
+        ? '#f472b6'
+        : hud.comboRank === 'SS' || hud.comboRank === 'S'
+          ? '#facc15'
+          : '#22d3ee';
+    hudComboHits.textContent = `${hud.comboCount} HIT!`;
+  } else {
+    hudComboBox.classList.add('hidden');
+  }
+
   if (hud.bossName) {
     bossHpName.textContent = hud.bossName;
     bossHpFill.style.width = `${Math.round(hud.bossHpRatio * 100)}%`;
@@ -737,21 +787,10 @@ function renderHud(hud: HudSnapshot): void {
     bossHpWrap.classList.add('hidden');
   }
 
-  // Tactical Skill button locks visually during Time Stop (authentic no-attack Time Stop!)
-  const tacCooling = hud.tacticalCdSec > 0.05;
-  btnTactical.classList.toggle('frozen-locked', hud.timeStopActive);
-  btnTactical.classList.toggle('cooling', !hud.timeStopActive && tacCooling);
-  if (hud.timeStopActive) {
-    tacticalCdEl.classList.remove('hidden');
-    tacticalCdEl.textContent = '蓄勢';
-  } else if (tacCooling) {
-    tacticalCdEl.classList.remove('hidden');
-    tacticalCdEl.textContent = hud.tacticalCdSec.toFixed(1);
-  } else {
-    tacticalCdEl.classList.add('hidden');
-  }
+  updateSkillButtonUi(btnSkill1, skill1CdEl, hud.skill1CdSec, hud.timeStopActive);
+  updateSkillButtonUi(btnSkill2, skill2CdEl, hud.skill2CdSec, hud.timeStopActive);
+  updateSkillButtonUi(btnSkill3, skill3CdEl, hud.skill3CdSec, hud.timeStopActive);
 
-  // Dash becomes FREE 0-CD golden turbo dash during Time Stop!
   btnDash.classList.toggle('free-dash', hud.timeStopActive);
   btnDash.classList.toggle('cooling', !hud.timeStopActive && hud.dashCdRatio > 0);
   dashMainText.textContent = hud.timeStopActive ? '連衝' : '衝刺';
@@ -779,7 +818,7 @@ function renderHud(hud: HudSnapshot): void {
   drawMinimap(hud.minimap);
 }
 
-// ==================== LOOT / CHIP / RUN OVER MODALS ====================
+// ==================== LOOT / SKILL MODULE / RUN OVER MODALS ====================
 function showGearLootPrompt(
   dropped: GearItem,
   current: GearItem | null,
@@ -843,7 +882,7 @@ function showGearLootPrompt(
 
 function showChipChoices(choices: TechChipSpec[], rerollCost: number, currentGold: number): void {
   chipOptionsEl.innerHTML = '';
-  btnRerollChips.textContent = `重洗詞綴 (◆ ${rerollCost})`;
+  btnRerollChips.textContent = `重洗技能 (◆ ${rerollCost})`;
   btnRerollChips.disabled = currentGold < rerollCost;
 
   for (const chip of choices) {
@@ -871,7 +910,6 @@ function showRunOverModal(summary: RunSummary): void {
   lastRunSummary = summary;
   lastRunSaved = false;
 
-  // Award guest gold locally immediately so guests can forge permanent gear in Cryo Vault!
   if (!currentUser) {
     guestGold += summary.goldEarned;
     saveGuestGold(guestGold);
@@ -900,7 +938,7 @@ function showRunOverModal(summary: RunSummary): void {
 
   const av = getAvatarById(summary.avatarId);
   goStatsGrid.innerHTML = `
-    <div class="go-stat-box"><span>最終積分</span><strong style="color:var(--cyan)">${summary.score.toLocaleString()}</strong></div>
+    <div class="go-stat-box"><span>最終積分 / 最高連擊</span><strong style="color:var(--cyan)">${summary.score.toLocaleString()} / ${summary.maxCombo || 0} HIT</strong></div>
     <div class="go-stat-box"><span>獲得金幣</span><strong style="color:var(--gold)">◆ ${summary.goldEarned}</strong></div>
     <div class="go-stat-box"><span>出擊化身 / 武器</span><strong>${av.name}・${escapeHtml(summary.finalWeaponName || '')}</strong></div>
     <div class="go-stat-box"><span>擊殺 / 冷凍存倉</span><strong>${summary.kills} 敵 / ❄️ ${summary.frozenCount ?? currentVault.frozenGear.length} 件</strong></div>
@@ -908,7 +946,7 @@ function showRunOverModal(summary: RunSummary): void {
 
   goChipsRow.innerHTML = '';
   if (summary.chips.length === 0) {
-    goChipsRow.innerHTML = '<span class="chip-pill">本局尚未安裝技術晶片</span>';
+    goChipsRow.innerHTML = '<span class="chip-pill">本局尚未安裝構築技能</span>';
   } else {
     const counts = new Map<string, number>();
     for (const id of summary.chips) counts.set(id, (counts.get(id) || 0) + 1);
@@ -916,7 +954,7 @@ function showRunOverModal(summary: RunSummary): void {
       const spec = getChipById(id);
       const pill = document.createElement('span');
       pill.className = 'chip-pill';
-      pill.textContent = `${spec ? `${spec.icon} ${spec.name}` : id}${cnt > 1 ? ` ×${cnt}` : ''}`;
+      pill.textContent = `${spec ? `${spec.icon} ${spec.name}` : id} LV.${cnt}`;
       goChipsRow.appendChild(pill);
     });
   }
@@ -950,12 +988,10 @@ function setGoStatus(text: string, isError = false, withStandaloneLink = false):
 async function handleManualSignIn(): Promise<void> {
   clearAuthBanner();
   const res = await signInWithGoogle();
-  if (!res.user && res.message) {
-    showAuthBanner(res.message, Boolean(res.needsStandaloneBrowser));
-  }
+  if (!res.user && res.message) showAuthBanner(res.message, Boolean(res.needsStandaloneBrowser));
 }
 
-// ==================== INITIALIZE v4.0 ENGINE ====================
+// ==================== INITIALIZE v5.0 ENGINE ====================
 const engine = new ZeroSecond3DEngine(gameRoot, {
   onHudUpdate: renderHud,
   onCutIn: triggerCutInBanner,
@@ -981,7 +1017,7 @@ const engine = new ZeroSecond3DEngine(gameRoot, {
 let activeJoyPointerId: number | null = null;
 let joyCenterX = 0;
 let joyCenterY = 0;
-const JOY_MAX_DIST = 44;
+const JOY_MAX_DIST = 42;
 
 function updateJoystickFromPointer(clientX: number, clientY: number): void {
   const dx = clientX - joyCenterX;
@@ -1025,7 +1061,7 @@ const resetJoy = (e: PointerEvent) => {
 joystickZone.addEventListener('pointerup', resetJoy);
 joystickZone.addEventListener('pointercancel', resetJoy);
 
-// Right-Thumb Action Buttons
+// Right-Thumb Action-RPG Controls
 btnTimeStop.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
@@ -1036,10 +1072,20 @@ btnDash.addEventListener('pointerdown', (e) => {
   e.stopPropagation();
   engine.triggerDash();
 });
-btnTactical.addEventListener('pointerdown', (e) => {
+btnSkill1.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
-  engine.triggerTacticalSkill();
+  engine.triggerSkill(1);
+});
+btnSkill2.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  engine.triggerSkill(2);
+});
+btnSkill3.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  engine.triggerSkill(3);
 });
 btnAimToggle.addEventListener('click', () => engine.toggleManualAim());
 btnEnterPortal.addEventListener('click', () => engine.enterZeroNextLayer());
@@ -1099,7 +1145,6 @@ watchAuthState((user) => {
   unsubVault = subscribePlayerVault(
     user.uid,
     (vault) => {
-      // Merge guest Cryo Vault rescue/items on first cloud sync if cloud vault is empty
       const guestV = loadGuestVault();
       if (!vault.npcRescued && (guestV.npcRescued || guestV.frozenGear.length > 0)) {
         const merged: PlayerVault = {
