@@ -21,12 +21,13 @@ const adminApp = getApps().length
 const adminAuth = getAuth(adminApp);
 const adminDb = getFirestore(adminApp, firebaseConfig.firestoreDatabaseId);
 
-const ALLOWED_AVATARS = new Set(['chrono', 'sakura', 'gilded']);
+const ALLOWED_AVATARS = new Set(['chrono', 'sakura', 'gilded', 'hacker']);
 
 const AVATAR_LABELS = {
   chrono: '時空行者 (Chrono Walker)',
-  sakura: '緋櫻劍豪 (Sakura Blademaster)',
+  sakura: '緋櫻武士 (Sakura Samurai)',
   gilded: '鎏金槍手 (Gilded Gunslinger)',
+  hacker: '霓虹駭客 (Neon Hacker)',
 };
 
 function sanitizeString(value, maxLen) {

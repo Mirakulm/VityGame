@@ -4,7 +4,7 @@ rules_version = '2';
 // - Collection playerProfiles (ID: {profileId} == Firebase Auth UID):
 //   ownerId: string (required, immutable, == profileId, size 1..128)
 //   displayName: string (required, size 1..40)
-//   selectedAvatar: string (required, enum: chrono | sakura | gilded)
+//   selectedAvatar: string (required, enum: chrono | sakura | gilded | hacker)
 //   totalGold: int (required, 0..100000000)
 //   bestScore: int (required, 0..100000000)
 //   bestWave: int (required, 1..999)
@@ -15,10 +15,19 @@ rules_version = '2';
 //   stopGaugeLevel: int (required, 0..10)
 //   goldBoostLevel: int (required, 0..10)
 //   updatedAt: timestamp (required)
+// - Collection playerVaults (ID: {vaultId} == Firebase Auth UID):
+//   ownerId: string (required, immutable, == vaultId, size 1..128)
+//   npcRescued: bool (required)
+//   frozenGearJson: string (required, size 2..24000)
+//   permanentGearJson: string (required, size 2..24000)
+//   equippedWeaponId: string (required, size 0..64)
+//   equippedArmorId: string (required, size 0..64)
+//   equippedPetId: string (required, size 0..64)
+//   updatedAt: timestamp (required, == request.time)
 // - Collection runRecords (ID: auto-generated):
 //   ownerId: string (required, immutable, == request.auth.uid, size 1..128)
 //   playerName: string (required, size 1..40)
-//   avatarId: string (required, enum: chrono | sakura | gilded)
+//   avatarId: string (required, enum: chrono | sakura | gilded | hacker)
 //   score: int (required, 0..100000000)
 //   wave: int (required, 1..999)
 //   zeroDepth: int (required, 0..999)
@@ -30,7 +39,7 @@ rules_version = '2';
 //   createdAt: timestamp (required, == request.time)
 // - Collection tacticalLogs (ID: auto-generated, server-written via Firebase Admin SDK):
 //   ownerId: string (required, size 1..128)
-//   avatarId: string (required, enum: chrono | sakura | gilded)
+//   avatarId: string (required, enum: chrono | sakura | gilded | hacker)
 //   wave: int, score: int, buildTitle: string, advice: string, nextChipGoal: string, source: string, createdAt: timestamp
 //
 // Access Matrix:
@@ -39,6 +48,11 @@ rules_version = '2';
 //   create: owner only (ownerId == profileId && isValidPlayerProfile);
 //   update: owner only (ownerId immutable && isValidPlayerProfile);
 //   delete: owner only (isOwner(profileId) && resource.data.ownerId == request.auth.uid)
+// - playerVaults/{vaultId}:
+//   get: owner only (isOwner(vaultId)); list: owner only (resource.data.ownerId == request.auth.uid);
+//   create: owner only (ownerId == vaultId && isValidPlayerVault);
+//   update: owner only (ownerId immutable && isValidPlayerVault);
+//   delete: owner only (isOwner(vaultId) && resource.data.ownerId == request.auth.uid)
 // - runRecords/{recordId}:
 //   get/list: signed-in users where isPublic == true or ownerId == request.auth.uid;
 //   create: signed-in owner (ownerId == request.auth.uid && isValidRunRecord);
@@ -71,7 +85,7 @@ service cloud.firestore {
     }
 
     function isValidAvatarId(val) {
-      return val is string && val in ['chrono', 'sakura', 'gilded'];
+      return val is string && val in ['chrono', 'sakura', 'gilded', 'hacker'];
     }
 
     function isIntInRange(val, minVal, maxVal) {
@@ -112,6 +126,39 @@ service cloud.firestore {
         && isIntInRange(data.damageLevel, 0, 10)
         && isIntInRange(data.stopGaugeLevel, 0, 10)
         && isIntInRange(data.goldBoostLevel, 0, 10)
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPlayerVault(data) {
+      let allowed = [
+        'ownerId',
+        'npcRescued',
+        'frozenGearJson',
+        'permanentGearJson',
+        'equippedWeaponId',
+        'equippedArmorId',
+        'equippedPetId',
+        'updatedAt'
+      ];
+      return hasRequiredFields(data, allowed)
+        && hasOnlyAllowedFields(data, allowed)
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.npcRescued is bool
+        && data.frozenGearJson is string
+        && data.frozenGearJson.size() >= 2
+        && data.frozenGearJson.size() <= 24000
+        && data.permanentGearJson is string
+        && data.permanentGearJson.size() >= 2
+        && data.permanentGearJson.size() <= 24000
+        && data.equippedWeaponId is string
+        && data.equippedWeaponId.size() <= 64
+        && data.equippedArmorId is string
+        && data.equippedArmorId.size() <= 64
+        && data.equippedPetId is string
+        && data.equippedPetId.size() <= 64
         && data.updatedAt is timestamp
         && data.updatedAt == request.time;
     }
@@ -164,6 +211,20 @@ service cloud.firestore {
         && areImmutableFieldsUnchanged(['ownerId'])
         && isValidPlayerProfile(request.resource.data);
       allow delete: if isOwner(profileId)
+        && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /playerVaults/{vaultId} {
+      allow get: if isOwner(vaultId);
+      allow list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(vaultId)
+        && request.resource.data.ownerId == vaultId
+        && isValidPlayerVault(request.resource.data);
+      allow update: if isOwner(vaultId)
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && isValidPlayerVault(request.resource.data);
+      allow delete: if isOwner(vaultId)
         && resource.data.ownerId == request.auth.uid;
     }
 

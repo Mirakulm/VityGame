@@ -2,11 +2,13 @@ import * as THREE from 'three';
 import {
   type AvatarId,
   type LootRarity,
-  type RoomType,
+  type PetId,
   type WeaponId,
+  type ZoneId,
   AVATARS,
+  MAP_ZONES,
+  PETS,
   RARITY_META,
-  ROOM_META,
 } from '../data/gameData';
 
 export interface VoxelHeroRig {
@@ -14,8 +16,10 @@ export interface VoxelHeroRig {
   sprite: THREE.Sprite;
   spriteMat: THREE.SpriteMaterial;
   clockHalo: THREE.Group;
+  unfreezeChargeRing: THREE.Mesh;
   droneOrbit: THREE.Group;
   shieldDome: THREE.Mesh;
+  petContainer: THREE.Group;
   baseScaleX: number;
   baseScaleY: number;
 }
@@ -26,6 +30,7 @@ export interface VoxelEnemyRig {
   leftLimb: THREE.Mesh;
   rightLimb: THREE.Mesh;
   rimHalo: THREE.Mesh;
+  backstabArc: THREE.Mesh;
   materials: THREE.MeshStandardMaterial[];
   baseColors: number[];
 }
@@ -37,8 +42,19 @@ export interface PillarObstacle {
   halfD: number;
 }
 
-export const ROOM_HALF_W = 10.0;
-export const ROOM_HALF_D = 10.0;
+export interface WalkableRect {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  zoneId?: ZoneId;
+}
+
+export interface FixedMapLayout {
+  group: THREE.Group;
+  walkableRects: WalkableRect[];
+  obstacles: PillarObstacle[];
+}
 
 const unitBox = new THREE.BoxGeometry(1, 1, 1);
 const texLoader = new THREE.TextureLoader();
@@ -71,16 +87,20 @@ function createCanvasTexture(
   return tex;
 }
 
-// Authentic Ascend to ZERO teal-slate metallic grid floor texture
-function createLabFloorTexture(theme: 'lab' | 'boss' | 'shop' | 'zero'): THREE.CanvasTexture {
+function createLabFloorTexture(
+  theme: 'lab' | 'armory' | 'reactor' | 'vault' | 'boss',
+  repeat = 7
+): THREE.CanvasTexture {
   const palette =
     theme === 'boss'
-      ? { base: '#3d2c36', tile: '#4c3543', seam: '#1f151c', accent: '#fb7185', bolt: '#6b4c5e' }
-      : theme === 'shop'
-        ? { base: '#254242', tile: '#2f5452', seam: '#122424', accent: '#34d399', bolt: '#477673' }
-        : theme === 'zero'
-          ? { base: '#2d2b4c', tile: '#3b3764', seam: '#18152b', accent: '#c084fc', bolt: '#56508c' }
-          : { base: '#2e454e', tile: '#3a5661', seam: '#17252b', accent: '#38bdf8', bolt: '#577b8a' };
+      ? { base: '#3d2532', tile: '#4f3041', seam: '#1f121a', accent: '#fb7185', bolt: '#73455d' }
+      : theme === 'vault'
+        ? { base: '#3b3722', tile: '#4b4528', seam: '#1c1a0f', accent: '#facc15', bolt: '#756b3e' }
+        : theme === 'reactor'
+          ? { base: '#2c294d', tile: '#3b3668', seam: '#161429', accent: '#c084fc', bolt: '#585199' }
+          : theme === 'armory'
+            ? { base: '#243a4d', tile: '#2f4b63', seam: '#121f2b', accent: '#38bdf8', bolt: '#4c7596' }
+            : { base: '#2b444c', tile: '#37555f', seam: '#152328', accent: '#22d3ee', bolt: '#537b87' };
 
   return createCanvasTexture(
     128,
@@ -89,7 +109,6 @@ function createLabFloorTexture(theme: 'lab' | 'boss' | 'shop' | 'zero'): THREE.C
       ctx.fillStyle = palette.seam;
       ctx.fillRect(0, 0, w, h);
 
-      // 2x2 beveled cyber metal tiles
       const half = w / 2;
       for (let gx = 0; gx < 2; gx += 1) {
         for (let gy = 0; gy < 2; gy += 1) {
@@ -100,26 +119,22 @@ function createLabFloorTexture(theme: 'lab' | 'boss' | 'shop' | 'zero'): THREE.C
           ctx.fillStyle = (gx + gy) % 2 === 0 ? palette.tile : palette.base;
           ctx.fillRect(x, y, s, s);
 
-          // Top-left bevel highlight
-          ctx.fillStyle = 'rgba(255,255,255,0.1)';
+          ctx.fillStyle = 'rgba(255,255,255,0.09)';
           ctx.fillRect(x, y, s, 2);
           ctx.fillRect(x, y, 2, s);
 
-          // Recessed inner tech panel
           ctx.strokeStyle = 'rgba(0,0,0,0.28)';
           ctx.lineWidth = 2;
           ctx.strokeRect(x + 8, y + 8, s - 16, s - 16);
 
-          // Corner rivets
           ctx.fillStyle = palette.bolt;
           ctx.fillRect(x + 4, y + 4, 3, 3);
           ctx.fillRect(x + s - 7, y + 4, 3, 3);
           ctx.fillRect(x + 4, y + s - 7, 3, 3);
           ctx.fillRect(x + s - 7, y + s - 7, 3, 3);
 
-          // Subtle vent grating on one tile
           if (gx === 1 && gy === 0) {
-            ctx.fillStyle = 'rgba(0,0,0,0.34)';
+            ctx.fillStyle = 'rgba(0,0,0,0.32)';
             for (let v = 0; v < 4; v += 1) {
               ctx.fillRect(x + 14, y + 14 + v * 8, s - 28, 3);
             }
@@ -127,18 +142,16 @@ function createLabFloorTexture(theme: 'lab' | 'boss' | 'shop' | 'zero'): THREE.C
         }
       }
 
-      // Thin subtle neon tech trace along seam
       ctx.fillStyle = palette.accent;
-      ctx.globalAlpha = 0.28;
+      ctx.globalAlpha = 0.25;
       ctx.fillRect(0, half - 1, w, 2);
       ctx.fillRect(half - 1, 0, 2, h);
       ctx.globalAlpha = 1;
     },
-    { repeatX: 7, repeatY: 7 }
+    { repeatX: repeat, repeatY: repeat }
   );
 }
 
-// Cyberpunk Laboratory Wall Texture with server vents, status LEDs, and hazard stripe
 function createLabWallTexture(accentHex: string): THREE.CanvasTexture {
   return createCanvasTexture(
     128,
@@ -147,13 +160,11 @@ function createLabWallTexture(accentHex: string): THREE.CanvasTexture {
       ctx.fillStyle = '#243542';
       ctx.fillRect(0, 0, w, h);
 
-      // Vertical steel columns
       ctx.fillStyle = '#1b2833';
       ctx.fillRect(0, 0, 10, h);
       ctx.fillRect(60, 0, 8, h);
       ctx.fillRect(118, 0, 10, h);
 
-      // Glowing monitor / holographic readout panel
       ctx.fillStyle = '#0c1622';
       ctx.fillRect(16, 12, 38, 22);
       ctx.fillStyle = accentHex;
@@ -161,7 +172,6 @@ function createLabWallTexture(accentHex: string): THREE.CanvasTexture {
       ctx.fillRect(20, 22, 30, 2);
       ctx.fillRect(20, 27, 16, 2);
 
-      // Industrial air vents
       ctx.fillStyle = '#121d26';
       ctx.fillRect(74, 12, 38, 24);
       ctx.fillStyle = '#334d5e';
@@ -169,11 +179,9 @@ function createLabWallTexture(accentHex: string): THREE.CanvasTexture {
         ctx.fillRect(78, 15 + i * 5, 30, 2);
       }
 
-      // Top bright neon rail
       ctx.fillStyle = accentHex;
       ctx.fillRect(0, 2, w, 3);
 
-      // Bottom yellow-black caution hazard stripe (Ascend to ZERO signature!)
       const sy = h - 10;
       ctx.fillStyle = '#111827';
       ctx.fillRect(0, sy, w, 10);
@@ -188,27 +196,49 @@ function createLabWallTexture(accentHex: string): THREE.CanvasTexture {
         ctx.fill();
       }
     },
-    { repeatX: 5, repeatY: 1 }
+    { repeatX: 3, repeatY: 1 }
   );
 }
 
-// Crisp pixel LED portal sign texture
+function createFloorBadgeTexture(title: string, subtitle: string, colorHex: string): THREE.CanvasTexture {
+  return createCanvasTexture(
+    256,
+    128,
+    (ctx, w, h) => {
+      ctx.clearRect(0, 0, w, h);
+      ctx.strokeStyle = colorHex;
+      ctx.lineWidth = 4;
+      ctx.strokeRect(8, 8, w - 16, h - 16);
+      ctx.fillStyle = 'rgba(5, 10, 20, 0.52)';
+      ctx.fillRect(10, 10, w - 20, h - 20);
+      ctx.fillStyle = colorHex;
+      ctx.font = 'bold 42px ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(title, w / 2, 52);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = 'bold 20px sans-serif';
+      ctx.fillText(subtitle, w / 2, 95);
+    },
+    { pixel: false }
+  );
+}
+
 function createGateLedTexture(text: string, colorHex: string): THREE.CanvasTexture {
-  return createCanvasTexture(128, 36, (ctx, w, h) => {
+  return createCanvasTexture(160, 40, (ctx, w, h) => {
     ctx.fillStyle = '#090d18';
     ctx.fillRect(0, 0, w, h);
     ctx.strokeStyle = colorHex;
     ctx.lineWidth = 3;
     ctx.strokeRect(2, 2, w - 4, h - 4);
     ctx.fillStyle = colorHex;
-    ctx.font = 'bold 19px ui-monospace, monospace';
+    ctx.font = 'bold 20px ui-monospace, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(text, w / 2, h / 2 + 1);
   });
 }
 
-// Iconic yellow/crimson ⚠️ floor hazard circle texture (directly matching ref1 & ref2!)
 export function getHazardWarningTexture(): THREE.CanvasTexture {
   if (hazardWarningTexCache) return hazardWarningTexCache;
   hazardWarningTexCache = createCanvasTexture(
@@ -219,7 +249,6 @@ export function getHazardWarningTexture(): THREE.CanvasTexture {
       const cy = h / 2;
       ctx.clearRect(0, 0, w, h);
 
-      // Soft crimson glow ring
       ctx.beginPath();
       ctx.arc(cx, cy, 56, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(244, 63, 94, 0.22)';
@@ -228,7 +257,6 @@ export function getHazardWarningTexture(): THREE.CanvasTexture {
       ctx.strokeStyle = '#facc15';
       ctx.stroke();
 
-      // Inner hazard triangle
       ctx.beginPath();
       ctx.moveTo(cx, 32);
       ctx.lineTo(94, 88);
@@ -240,7 +268,6 @@ export function getHazardWarningTexture(): THREE.CanvasTexture {
       ctx.fillStyle = 'rgba(250, 204, 21, 0.25)';
       ctx.fill();
 
-      // Exclamation mark
       ctx.fillStyle = '#fef08a';
       ctx.fillRect(cx - 4, 49, 8, 20);
       ctx.fillRect(cx - 4, 74, 8, 7);
@@ -250,7 +277,6 @@ export function getHazardWarningTexture(): THREE.CanvasTexture {
   return hazardWarningTexCache;
 }
 
-// Blazing multi-layered anime crescent slash texture (white-hot core + glowing trail like ref2!)
 export function getAnimeSlashTexture(colorHexNum: number): THREE.CanvasTexture {
   if (slashTexCache.has(colorHexNum)) return slashTexCache.get(colorHexNum)!;
   const cssHex = `#${colorHexNum.toString(16).padStart(6, '0')}`;
@@ -262,7 +288,6 @@ export function getAnimeSlashTexture(colorHexNum: number): THREE.CanvasTexture {
       const cy = h / 2;
       ctx.clearRect(0, 0, w, h);
 
-      // Outer radiant neon arc
       const grad = ctx.createRadialGradient(cx, cy, 42, cx, cy, 122);
       grad.addColorStop(0, 'rgba(255,255,255,0)');
       grad.addColorStop(0.55, cssHex);
@@ -272,27 +297,25 @@ export function getAnimeSlashTexture(colorHexNum: number): THREE.CanvasTexture {
 
       ctx.save();
       ctx.beginPath();
-      ctx.arc(cx, cy, 120, -1.35, 1.35, false);
-      ctx.arc(cx - 16, cy, 78, 1.35, -1.35, true);
+      ctx.arc(cx, cy, 120, -1.38, 1.38, false);
+      ctx.arc(cx - 16, cy, 76, 1.38, -1.38, true);
       ctx.closePath();
       ctx.fillStyle = grad;
       ctx.fill();
 
-      // White-hot blazing leading edge
       ctx.beginPath();
-      ctx.arc(cx, cy, 108, -1.15, 1.15, false);
+      ctx.arc(cx, cy, 108, -1.18, 1.18, false);
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 9;
+      ctx.lineWidth = 10;
       ctx.lineCap = 'round';
       ctx.shadowColor = cssHex;
       ctx.shadowBlur = 18;
       ctx.stroke();
 
-      // Flying anime energy sparks along slash
       ctx.fillStyle = '#fef9c3';
-      for (let i = 0; i < 10; i += 1) {
-        const a = -1.1 + (i / 9) * 2.2;
-        const r = 88 + (i % 3) * 14;
+      for (let i = 0; i < 12; i += 1) {
+        const a = -1.15 + (i / 11) * 2.3;
+        const r = 86 + (i % 3) * 14;
         ctx.fillRect(cx + Math.cos(a) * r - 3, cy + Math.sin(a) * r - 3, 6, 6);
       }
       ctx.restore();
@@ -338,28 +361,46 @@ function makeShadowDisc(radius: number): THREE.Mesh {
   return mesh;
 }
 
-// Crisp upright anime-chibi 2.5D hero sprite standing inside the 3D isometric lab!
-export function createHeroVoxelRig(avatarId: AvatarId, weaponId: WeaponId): VoxelHeroRig {
+export function createPetVoxelMesh(petId: PetId): THREE.Group {
+  const spec = PETS[petId];
+  const g = new THREE.Group();
+  const body = makeBox(0.58, 0.48, 0.58, 0x1e293b, {
+    emissive: spec.color,
+    emissiveIntensity: 0.35,
+  });
+  const eye = makeBox(0.32, 0.16, 0.12, spec.color, {
+    emissive: spec.color,
+    emissiveIntensity: 1.5,
+  });
+  eye.position.set(0, 0.04, 0.28);
+  const crown = makeBox(0.24, 0.2, 0.24, 0xfacc15, {
+    emissive: 0xfacc15,
+    emissiveIntensity: 0.9,
+  });
+  crown.position.set(0, 0.34, 0);
+  g.add(body, eye, crown);
+  return g;
+}
+
+export function createHeroVoxelRig(avatarId: AvatarId, weaponId: WeaponId, petId: PetId | null): VoxelHeroRig {
   const root = new THREE.Group();
   const av = AVATARS.find((a) => a.id === avatarId) || AVATARS[0];
 
   root.add(makeShadowDisc(0.95));
 
-  // Crisp glowing player ground indicator ring
   const footRing = new THREE.Mesh(
     new THREE.RingGeometry(0.82, 0.98, 28),
     new THREE.MeshBasicMaterial({
       color: av.accentColor,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.78,
     })
   );
   footRing.rotation.x = -Math.PI / 2;
   footRing.position.y = 0.04;
   root.add(footRing);
 
-  // Load transparent anime-chibi PNG texture
   let tex = heroTexCache.get(av.portraitUrl);
   if (!tex) {
     tex = texLoader.load(av.portraitUrl);
@@ -383,16 +424,16 @@ export function createHeroVoxelRig(avatarId: AvatarId, weaponId: WeaponId): Voxe
   sprite.renderOrder = 6;
   root.add(sprite);
 
-  // Golden Chrono Clock Halo (visible & rotating during Time Stop)
+  // Golden Chrono Clock Halo (visible during Time Stop)
   const clockHalo = new THREE.Group();
   clockHalo.position.y = 0.08;
   const ringMesh = new THREE.Mesh(
-    new THREE.RingGeometry(1.25, 1.48, 36),
+    new THREE.RingGeometry(1.3, 1.55, 36),
     new THREE.MeshBasicMaterial({
       color: 0xfacc15,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.94,
     })
   );
   ringMesh.rotation.x = -Math.PI / 2;
@@ -401,17 +442,31 @@ export function createHeroVoxelRig(avatarId: AvatarId, weaponId: WeaponId): Voxe
     const a = (i / 12) * Math.PI * 2;
     const tick = makeBox(0.09, 0.04, 0.28, 0xfef08a, {
       emissive: 0xfacc15,
-      emissiveIntensity: 1.2,
+      emissiveIntensity: 1.3,
     });
     tick.castShadow = false;
-    tick.position.set(Math.cos(a) * 1.58, 0.02, Math.sin(a) * 1.58);
+    tick.position.set(Math.cos(a) * 1.65, 0.02, Math.sin(a) * 1.65);
     tick.rotation.y = -a + Math.PI / 2;
     clockHalo.add(tick);
   }
   clockHalo.visible = false;
   root.add(clockHalo);
 
-  // Orbiting 3D voxel drones (visible when Frost Drones weapon is equipped)
+  // Expanding golden Unfreeze Burst Charge indicator during Time Stop
+  const unfreezeChargeRing = new THREE.Mesh(
+    new THREE.RingGeometry(1.75, 2.0, 32),
+    new THREE.MeshBasicMaterial({
+      color: av.accentColor,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.65,
+    })
+  );
+  unfreezeChargeRing.rotation.x = -Math.PI / 2;
+  unfreezeChargeRing.position.y = 0.09;
+  unfreezeChargeRing.visible = false;
+  root.add(unfreezeChargeRing);
+
   const droneOrbit = new THREE.Group();
   droneOrbit.position.y = 1.45;
   for (let i = 0; i < 3; i += 1) {
@@ -426,13 +481,12 @@ export function createHeroVoxelRig(avatarId: AvatarId, weaponId: WeaponId): Voxe
   droneOrbit.visible = weaponId === 'frost_drones';
   root.add(droneOrbit);
 
-  // Quantum Shield dome
   const shieldDome = new THREE.Mesh(
     new THREE.SphereGeometry(1.42, 16, 12),
     new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
       transparent: true,
-      opacity: 0.24,
+      opacity: 0.22,
       wireframe: true,
     })
   );
@@ -440,21 +494,30 @@ export function createHeroVoxelRig(avatarId: AvatarId, weaponId: WeaponId): Voxe
   shieldDome.visible = false;
   root.add(shieldDome);
 
+  // Companion 3D Pet container
+  const petContainer = new THREE.Group();
+  petContainer.position.set(-1.55, 1.55, -0.9);
+  if (petId) {
+    petContainer.add(createPetVoxelMesh(petId));
+  }
+  root.add(petContainer);
+
   return {
     root,
     sprite,
     spriteMat,
     clockHalo,
+    unfreezeChargeRing,
     droneOrbit,
     shieldDome,
+    petContainer,
     baseScaleX,
     baseScaleY,
   };
 }
 
-// High-contrast cyber-alien & mech voxel enemies with crisp glowing golden/crimson ground rims!
 export function createEnemyVoxelRig(
-  kind: 'striker' | 'crusher' | 'sniper' | 'carrier' | 'boss'
+  kind: 'striker' | 'crusher' | 'sniper' | 'carrier' | 'goldbot' | 'boss'
 ): VoxelEnemyRig {
   const root = new THREE.Group();
   const body = new THREE.Group();
@@ -524,21 +587,29 @@ export function createEnemyVoxelRig(
     rightLimb = addPart(0.32, 0.32, 0.98, 0x7e22ce, 0.84, 1.45, 0, 0x9333ea, 0.55);
     addPart(1.3, 0.78, 1.18, 0x4c1d95, 0, 1.48, 0);
     addPart(0.62, 0.62, 0.62, 0xf472b6, 0, 1.54, 0.45, 0xec4899, 1.4);
+  } else if (kind === 'goldbot') {
+    rimRadius = 1.1;
+    rimColor = 0xfacc15;
+    root.add(makeShadowDisc(1.0));
+    leftLimb = addPart(0.3, 0.52, 0.32, 0x78350f, -0.32, 0.26, 0);
+    rightLimb = addPart(0.3, 0.52, 0.32, 0x78350f, 0.32, 0.26, 0);
+    addPart(1.22, 1.02, 0.98, 0xeab308, 0, 1.05, 0, 0xca8a04, 0.5);
+    addPart(0.62, 0.32, 0.2, 0x34d399, 0, 1.16, 0.52, 0x10b981, 1.5);
+    addPart(0.45, 0.42, 0.45, 0xfef08a, 0, 1.75, 0, 0xfacc15, 1.2);
   } else {
-    rimRadius = 2.15;
+    rimRadius = 2.25;
     rimColor = 0xf43f5e;
-    root.add(makeShadowDisc(2.0));
+    root.add(makeShadowDisc(2.1));
     leftLimb = addPart(0.7, 1.1, 0.72, 0x1e1b4b, -0.8, 0.55, 0);
     rightLimb = addPart(0.7, 1.1, 0.72, 0x1e1b4b, 0.8, 0.55, 0);
-    addPart(2.4, 2.0, 1.65, 0x9f1239, 0, 2.0, 0, 0x881337, 0.3);
-    addPart(2.9, 0.6, 1.22, 0xfacc15, 0, 2.88, 0, 0xd97706, 0.6);
+    addPart(2.4, 2.0, 1.65, 0x9f1239, 0, 2.0, 0, 0x881337, 0.35);
+    addPart(2.9, 0.6, 1.22, 0xfacc15, 0, 2.88, 0, 0xd97706, 0.65);
     addPart(1.12, 0.95, 1.0, 0x0f172a, 0, 3.5, 0);
     addPart(0.92, 0.7, 0.28, 0x38bdf8, 0, 2.1, 0.9, 0x22d3ee, 1.6);
     addPart(0.3, 0.34, 2.45, 0xfb7185, 1.55, 1.95, 0.9, 0xe11d48, 1.0);
     addPart(0.3, 0.34, 2.45, 0xfb7185, -1.55, 1.95, 0.9, 0xe11d48, 1.0);
   }
 
-  // Crisp glowing yellow/crimson silhouette rim ring under enemy feet (makes enemies pop on mobile!)
   const rimHalo = new THREE.Mesh(
     new THREE.RingGeometry(rimRadius - 0.12, rimRadius, 24),
     new THREE.MeshBasicMaterial({
@@ -552,56 +623,146 @@ export function createEnemyVoxelRig(
   rimHalo.position.y = 0.04;
   root.add(rimHalo);
 
-  return { root, body, leftLimb, rightLimb, rimHalo, materials, baseColors };
-}
-
-export function createPortalGate(roomType: RoomType): THREE.Group {
-  const meta = ROOM_META[roomType];
-  const g = new THREE.Group();
-
-  const base = makeBox(3.1, 0.24, 1.35, 0x1e293b);
-  base.position.y = 0.12;
-  g.add(base);
-
-  const leftPost = makeBox(0.42, 3.3, 0.5, 0x334155);
-  leftPost.position.set(-1.3, 1.72, 0);
-  const rightPost = makeBox(0.42, 3.3, 0.5, 0x334155);
-  rightPost.position.set(1.3, 1.72, 0);
-
-  // LED Signboard header ("ARMORY", "CHIPS", "SHOP", "BOSS" — inspired by ref2's security door!)
-  const ledTex = createGateLedTexture(meta.ledText, meta.colorHex);
-  const header = new THREE.Mesh(
-    unitBox,
-    new THREE.MeshBasicMaterial({ map: ledTex })
-  );
-  header.scale.set(2.9, 0.72, 0.52);
-  header.position.set(0, 3.55, 0);
-
-  const portalPlane = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.18, 2.95),
+  // Backstab highlight arc behind enemy (lights up during Time Stop so player knows where to flank!)
+  const backstabArc = new THREE.Mesh(
+    new THREE.RingGeometry(rimRadius + 0.15, rimRadius + 0.48, 16, 1, Math.PI * 0.65, Math.PI * 0.7),
     new THREE.MeshBasicMaterial({
-      color: meta.colorNum,
-      transparent: true,
-      opacity: 0.45,
-      side: THREE.DoubleSide,
-    })
-  );
-  portalPlane.position.set(0, 1.65, 0);
-  portalPlane.name = 'portalVortex';
-
-  const pad = new THREE.Mesh(
-    new THREE.RingGeometry(0.95, 1.38, 24),
-    new THREE.MeshBasicMaterial({
-      color: meta.colorNum,
+      color: 0xf472b6,
       side: THREE.DoubleSide,
       transparent: true,
       opacity: 0.85,
     })
   );
-  pad.rotation.x = -Math.PI / 2;
-  pad.position.set(0, 0.06, 1.25);
+  backstabArc.rotation.x = -Math.PI / 2;
+  backstabArc.position.y = 0.06;
+  backstabArc.visible = false;
+  body.add(backstabArc);
 
-  g.add(leftPost, rightPost, header, portalPlane, pad);
+  return { root, body, leftLimb, rightLimb, rimHalo, backstabArc, materials, baseColors };
+}
+
+export function createTreasureChestMesh(tier: 'silver' | 'gold' | 'legendary'): THREE.Group {
+  const g = new THREE.Group();
+  const baseColor = tier === 'legendary' ? 0xeab308 : tier === 'gold' ? 0xc084fc : 0x38bdf8;
+  const trimColor = tier === 'legendary' ? 0xfef08a : tier === 'gold' ? 0xfacc15 : 0xe0f2fe;
+
+  const box = makeBox(1.35, 0.82, 0.98, 0x1e293b, { emissive: baseColor, emissiveIntensity: 0.25 });
+  box.position.y = 0.42;
+  const lid = makeBox(1.42, 0.34, 1.04, baseColor, { emissive: baseColor, emissiveIntensity: 0.65 });
+  lid.position.y = 0.96;
+  lid.name = 'chestLid';
+  const latch = makeBox(0.28, 0.28, 0.16, trimColor, { emissive: trimColor, emissiveIntensity: 1.4 });
+  latch.position.set(0, 0.76, 0.52);
+
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(0.95, 1.25, 24),
+    new THREE.MeshBasicMaterial({
+      color: baseColor,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.78,
+    })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.05;
+
+  g.add(box, lid, latch, ring);
+  return g;
+}
+
+export function createNpcCryoPod(): THREE.Group {
+  const g = new THREE.Group();
+  const pedestal = makeBox(2.2, 0.35, 2.2, 0x1e293b);
+  pedestal.position.y = 0.18;
+
+  const glass = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.85, 0.9, 2.4, 16),
+    new THREE.MeshStandardMaterial({
+      color: 0x34d399,
+      emissive: 0x10b981,
+      emissiveIntensity: 0.5,
+      transparent: true,
+      opacity: 0.45,
+    })
+  );
+  glass.position.y = 1.5;
+  glass.name = 'npcGlass';
+
+  // Stylized trapped cryo-engineer figure inside
+  const npcBody = makeBox(0.65, 1.05, 0.45, 0xf8fafc, { emissive: 0x38bdf8, emissiveIntensity: 0.4 });
+  npcBody.position.y = 1.15;
+  const npcHead = makeBox(0.55, 0.55, 0.5, 0xfde68a);
+  npcHead.position.y = 1.98;
+
+  const cap = makeBox(2.0, 0.32, 2.0, 0x334155, { emissive: 0x34d399, emissiveIntensity: 0.4 });
+  cap.position.y = 2.82;
+
+  const beacon = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.18, 0.45, 7.2, 12, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: 0x34d399,
+      transparent: true,
+      opacity: 0.34,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+  );
+  beacon.position.y = 3.6;
+
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(1.4, 1.75, 28),
+    new THREE.MeshBasicMaterial({
+      color: 0x34d399,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
+    })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.06;
+
+  g.add(pedestal, glass, npcBody, npcHead, cap, beacon, ring);
+  return g;
+}
+
+export function createZeroWarpGate(): THREE.Group {
+  const g = new THREE.Group();
+  const base = makeBox(3.4, 0.28, 1.5, 0x1e293b);
+  base.position.y = 0.14;
+  const leftPost = makeBox(0.45, 3.6, 0.55, 0x334155, { emissive: 0xc084fc, emissiveIntensity: 0.5 });
+  leftPost.position.set(-1.4, 1.85, 0);
+  const rightPost = makeBox(0.45, 3.6, 0.55, 0x334155, { emissive: 0xc084fc, emissiveIntensity: 0.5 });
+  rightPost.position.set(1.4, 1.85, 0);
+  const ledTex = createGateLedTexture('ZERO DIMENSION', '#e879f9');
+  const header = new THREE.Mesh(unitBox, new THREE.MeshBasicMaterial({ map: ledTex }));
+  header.scale.set(3.2, 0.78, 0.55);
+  header.position.set(0, 3.85, 0);
+
+  const vortex = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.35, 3.1),
+    new THREE.MeshBasicMaterial({
+      color: 0xc084fc,
+      transparent: true,
+      opacity: 0.58,
+      side: THREE.DoubleSide,
+    })
+  );
+  vortex.position.set(0, 1.8, 0);
+  vortex.name = 'portalVortex';
+
+  const pad = new THREE.Mesh(
+    new THREE.RingGeometry(1.1, 1.6, 28),
+    new THREE.MeshBasicMaterial({
+      color: 0xfacc15,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
+    })
+  );
+  pad.rotation.x = -Math.PI / 2;
+  pad.position.set(0, 0.08, 1.4);
+
+  g.add(base, leftPost, rightPost, header, vortex, pad);
   return g;
 }
 
@@ -611,7 +772,7 @@ export function createLootBeam(rarity: LootRarity): THREE.Group {
 
   const crystal = makeBox(0.62, 0.62, 0.62, meta.num, {
     emissive: meta.num,
-    emissiveIntensity: 1.2,
+    emissiveIntensity: 1.25,
   });
   crystal.position.y = 0.9;
   crystal.name = 'lootCrystal';
@@ -644,216 +805,231 @@ export function createLootBeam(rarity: LootRarity): THREE.Group {
   return g;
 }
 
-// Authentic Ascend to ZERO 45° Diagonal Isometric Sci-Fi Laboratory Room!
-// Camera sits at Southeast (+X, +Y, +Z), looking Northwest (-X, 0, -Z):
-// So North (-Z) and West (-X) walls are tall detailed lab facades, while South (+Z) and East (+X) are cutaway curbs!
-export function createRoomEnvironment(
-  roomNumber: number,
-  roomType: RoomType,
-  zeroDepth: number
-): { group: THREE.Group; obstacles: PillarObstacle[] } {
+// Build the Fixed 5-Zone Interconnected 45° Isometric Cyberpunk Lab Complex!
+export function createFixedLabWorld(zeroDepth: number): FixedMapLayout {
   const group = new THREE.Group();
+  const walkableRects: WalkableRect[] = [];
   const obstacles: PillarObstacle[] = [];
 
-  const theme =
-    roomType === 'boss'
-      ? 'boss'
-      : roomType === 'shop'
-        ? 'shop'
-        : zeroDepth > 0
-          ? 'zero'
-          : 'lab';
-
-  const accentHex =
-    roomType === 'boss'
-      ? '#fb7185'
-      : roomType === 'shop'
-        ? '#34d399'
-        : zeroDepth > 0
-          ? '#c084fc'
-          : '#22d3ee';
-  const accentNum = parseInt(accentHex.slice(1), 16);
-
-  // Outer Cyberpunk Void Blueprint Grid (just like ref1 & ref2 outer void!)
-  const voidGrid = new THREE.GridHelper(64, 32, accentNum, 0x162436);
-  voidGrid.position.y = -1.3;
+  // Huge Outer Blueprint Void Grid
+  const voidGrid = new THREE.GridHelper(130, 52, zeroDepth > 0 ? 0xc084fc : 0x22d3ee, 0x132033);
+  voidGrid.position.set(-4, -1.35, -6);
   (voidGrid.material as THREE.Material).transparent = true;
-  (voidGrid.material as THREE.Material).opacity = 0.34;
+  (voidGrid.material as THREE.Material).opacity = 0.3;
   group.add(voidGrid);
 
-  // Thick textured metallic voxel floor slab
-  const floorTex = createLabFloorTexture(theme);
-  const floorMat = new THREE.MeshStandardMaterial({
-    map: floorTex,
-    roughness: 0.62,
-    metalness: 0.28,
-  });
-  const slabSideMat = new THREE.MeshStandardMaterial({
-    color: 0x101924,
-    roughness: 0.85,
-  });
-  const slab = new THREE.Mesh(
-    new THREE.BoxGeometry(ROOM_HALF_W * 2 + 1.2, 1.3, ROOM_HALF_D * 2 + 1.2),
-    [slabSideMat, slabSideMat, floorMat, slabSideMat, slabSideMat, slabSideMat]
-  );
-  slab.position.set(0, -0.65, 0);
-  slab.receiveShadow = true;
-  group.add(slab);
+  const slabSideMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.85 });
+  const wallCapMat = new THREE.MeshStandardMaterial({ color: 0x182532, roughness: 0.7 });
 
-  // Glowing floor center walkway strip
-  const walkway = new THREE.Mesh(
-    new THREE.PlaneGeometry(3.2, ROOM_HALF_D * 1.9),
-    new THREE.MeshBasicMaterial({
-      color: accentNum,
-      transparent: true,
-      opacity: 0.14,
-    })
-  );
-  walkway.rotation.x = -Math.PI / 2;
-  walkway.position.y = 0.02;
-  group.add(walkway);
-
-  // Tall Detailed North (-Z) and West (-X) Cyberpunk Lab Walls
-  const wallTex = createLabWallTexture(accentHex);
-  const wallFaceMat = new THREE.MeshStandardMaterial({
-    map: wallTex,
-    roughness: 0.55,
-    metalness: 0.35,
-  });
-  const wallCapMat = new THREE.MeshStandardMaterial({
-    color: 0x182532,
-    roughness: 0.7,
-  });
-
-  const northWall = new THREE.Mesh(
-    new THREE.BoxGeometry(ROOM_HALF_W * 2 + 1.6, 3.4, 0.9),
-    [wallCapMat, wallCapMat, wallCapMat, wallCapMat, wallFaceMat, wallCapMat]
-  );
-  northWall.position.set(0, 1.7, -ROOM_HALF_D - 0.45);
-  northWall.castShadow = true;
-  northWall.receiveShadow = true;
-
-  const westWall = new THREE.Mesh(
-    new THREE.BoxGeometry(0.9, 3.4, ROOM_HALF_D * 2 + 1.6),
-    [wallFaceMat, wallCapMat, wallCapMat, wallCapMat, wallCapMat, wallCapMat]
-  );
-  westWall.position.set(-ROOM_HALF_W - 0.45, 1.7, 0);
-  westWall.castShadow = true;
-  westWall.receiveShadow = true;
-
-  // Bright top neon trim along North & West walls
-  const northNeon = makeBox(ROOM_HALF_W * 2 + 1.6, 0.16, 0.98, accentNum, {
-    emissive: accentNum,
-    emissiveIntensity: 1.1,
-  });
-  northNeon.position.set(0, 3.46, -ROOM_HALF_D - 0.45);
-
-  const westNeon = makeBox(0.98, 0.16, ROOM_HALF_D * 2 + 1.6, accentNum, {
-    emissive: accentNum,
-    emissiveIntensity: 1.1,
-  });
-  westNeon.position.set(-ROOM_HALF_W - 0.45, 3.46, 0);
-
-  // Low cutaway South (+Z) and East (+X) steel curbs so 45° SE camera NEVER gets blocked!
-  const southCurb = makeBox(ROOM_HALF_W * 2 + 1.6, 0.42, 0.6, 0x1e2e3b);
-  southCurb.position.set(0, 0.21, ROOM_HALF_D + 0.3);
-  const eastCurb = makeBox(0.6, 0.42, ROOM_HALF_D * 2 + 1.6, 0x1e2e3b);
-  eastCurb.position.set(ROOM_HALF_W + 0.3, 0.21, 0);
-
-  const southGoldLine = makeBox(ROOM_HALF_W * 2 + 1.4, 0.08, 0.66, 0xfacc15, {
-    emissive: 0xfacc15,
-    emissiveIntensity: 0.75,
-  });
-  southGoldLine.position.set(0, 0.44, ROOM_HALF_D + 0.3);
-
-  const eastGoldLine = makeBox(0.66, 0.08, ROOM_HALF_D * 2 + 1.4, 0xfacc15, {
-    emissive: 0xfacc15,
-    emissiveIntensity: 0.75,
-  });
-  eastGoldLine.position.set(ROOM_HALF_W + 0.3, 0.44, 0);
-
-  group.add(
-    northWall,
-    westWall,
-    northNeon,
-    westNeon,
-    southCurb,
-    eastCurb,
-    southGoldLine,
-    eastGoldLine
-  );
-
-  // Decorative Cyberpunk Lab Consoles & Server Racks along West Wall (inspired by ref1 & ref2!)
-  for (const cz of [-6.2, -1.2, 4.2]) {
-    const consoleBase = makeBox(0.95, 1.5, 1.6, 0x1e293b);
-    consoleBase.position.set(-ROOM_HALF_W + 0.5, 0.75, cz);
-    const screen = makeBox(0.12, 0.7, 1.2, accentNum, {
-      emissive: accentNum,
-      emissiveIntensity: 1.0,
-    });
-    screen.position.set(-ROOM_HALF_W + 1.0, 1.05, cz);
-    group.add(consoleBase, screen);
-  }
-
-  // Decorative Stepped Tech Stairway in Northwest Corner (like ref2's facility steps!)
-  for (let s = 0; s < 5; s += 1) {
-    const step = makeBox(1.8, 0.28, 0.55, 0x334e5e);
-    step.position.set(-ROOM_HALF_W + 1.8, 0.14 + s * 0.28, -ROOM_HALF_D + 2.6 - s * 0.48);
-    group.add(step);
-  }
-
-  // Tactical Lab Cover Pillars / Energy Cores
-  if (roomType !== 'shop') {
-    const layout = roomType === 'boss' ? 2 : roomNumber % 3;
-    const coords: [number, number][] =
-      layout === 0
-        ? [
-            [-4.6, -3.2],
-            [4.6, -3.2],
-            [-4.6, 3.4],
-            [4.6, 3.4],
-          ]
-        : layout === 1
-          ? [
-              [-4.2, 0.2],
-              [4.2, 0.2],
-            ]
-          : [
-              [-5.8, -4.0],
-              [5.8, -4.0],
-              [-5.8, 4.0],
-              [5.8, 4.0],
-            ];
-
-    for (const [px, pz] of coords) {
-      const pBase = makeBox(1.5, 2.25, 1.5, 0x243847);
-      pBase.position.set(px, 1.12, pz);
-      const pTrim = makeBox(1.62, 0.18, 1.62, 0xfacc15, {
-        emissive: 0xfacc15,
-        emissiveIntensity: 0.8,
-      });
-      pTrim.position.set(px, 2.28, pz);
-      const pCore = makeBox(1.56, 0.55, 1.56, accentNum, {
+  const addWallSegment = (
+    x: number,
+    z: number,
+    w: number,
+    d: number,
+    wallTex: THREE.CanvasTexture,
+    accentNum: number,
+    tall: boolean
+  ) => {
+    if (tall) {
+      const wallFaceMat = new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.55, metalness: 0.35 });
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(w, 3.2, d),
+        [wallFaceMat, wallCapMat, wallCapMat, wallCapMat, wallFaceMat, wallCapMat]
+      );
+      mesh.position.set(x, 1.6, z);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      const neon = makeBox(w + 0.06, 0.14, d + 0.06, accentNum, {
         emissive: accentNum,
-        emissiveIntensity: 0.65,
+        emissiveIntensity: 1.0,
       });
-      pCore.position.set(px, 1.1, pz);
-      group.add(pBase, pTrim, pCore);
-      obstacles.push({ x: px, z: pz, halfW: 0.85, halfD: 0.85 });
+      neon.position.set(x, 3.26, z);
+      group.add(mesh, neon);
+    } else {
+      // Low cutaway curb on South / East sides so 45° SE camera NEVER gets obscured!
+      const curb = makeBox(w, 0.38, d, 0x1e2e3b);
+      curb.position.set(x, 0.19, z);
+      const trim = makeBox(w + 0.05, 0.08, d + 0.05, 0xfacc15, {
+        emissive: 0xfacc15,
+        emissiveIntensity: 0.7,
+      });
+      trim.position.set(x, 0.4, z);
+      group.add(curb, trim);
     }
-  } else {
-    // Shop Room Center Holographic Merchant Kiosk ("艾昂")
-    const desk = makeBox(3.6, 1.05, 1.7, 0x064e3b);
-    desk.position.set(0, 0.52, -2.0);
-    const holo = makeBox(1.3, 1.5, 1.3, 0x34d399, {
-      emissive: 0x10b981,
-      emissiveIntensity: 1.1,
+  };
+
+  // Openings per zone (which edges connect to bridges)
+  const openings: Record<ZoneId, { N?: boolean; S?: boolean; W?: boolean; E?: boolean }> = {
+    center: { N: true, W: true, E: true },
+    west: { E: true, N: true },
+    north: { S: true, W: true },
+    east: { W: true },
+    boss: { S: true, E: true },
+  };
+
+  for (const zSpec of MAP_ZONES) {
+    const floorTex = createLabFloorTexture(zSpec.theme, 7);
+    const floorMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.62, metalness: 0.28 });
+    const slab = new THREE.Mesh(
+      new THREE.BoxGeometry(zSpec.halfW * 2 + 0.8, 1.3, zSpec.halfD * 2 + 0.8),
+      [slabSideMat, slabSideMat, floorMat, slabSideMat, slabSideMat, slabSideMat]
+    );
+    slab.position.set(zSpec.cx, -0.65, zSpec.cz);
+    slab.receiveShadow = true;
+    group.add(slab);
+
+    walkableRects.push({
+      minX: zSpec.cx - zSpec.halfW + 0.8,
+      maxX: zSpec.cx + zSpec.halfW - 0.8,
+      minZ: zSpec.cz - zSpec.halfD + 0.8,
+      maxZ: zSpec.cz + zSpec.halfD - 0.8,
+      zoneId: zSpec.id,
     });
-    holo.position.set(0, 2.0, -2.0);
-    holo.rotation.y = Math.PI / 4;
-    group.add(desk, holo);
-    obstacles.push({ x: 0, z: -2.0, halfW: 1.9, halfD: 1.0 });
+
+    // Painted floor sector badge
+    const badgeTex = createFloorBadgeTexture(
+      zSpec.id === 'boss' ? 'LV.10 BOSS' : `LV.${zSpec.recommendedLevel}`,
+      zSpec.shortName,
+      zSpec.accentHex
+    );
+    const badgePlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(5.6, 2.8),
+      new THREE.MeshBasicMaterial({ map: badgeTex, transparent: true, opacity: 0.72, depthWrite: false })
+    );
+    badgePlane.rotation.x = -Math.PI / 2;
+    badgePlane.position.set(zSpec.cx, 0.03, zSpec.cz);
+    group.add(badgePlane);
+
+    const wallTex = createLabWallTexture(zSpec.accentHex);
+    const op = openings[zSpec.id];
+    const hw = zSpec.halfW;
+    const hd = zSpec.halfD;
+    const gapHalf = 3.5;
+
+    // North (-Z) tall wall
+    if (op.N) {
+      const segW = hw - gapHalf;
+      addWallSegment(zSpec.cx - gapHalf - segW / 2, zSpec.cz - hd - 0.35, segW, 0.7, wallTex, zSpec.accentNum, true);
+      addWallSegment(zSpec.cx + gapHalf + segW / 2, zSpec.cz - hd - 0.35, segW, 0.7, wallTex, zSpec.accentNum, true);
+    } else {
+      addWallSegment(zSpec.cx, zSpec.cz - hd - 0.35, hw * 2 + 0.8, 0.7, wallTex, zSpec.accentNum, true);
+    }
+
+    // West (-X) tall wall
+    if (op.W) {
+      const segD = hd - gapHalf;
+      addWallSegment(zSpec.cx - hw - 0.35, zSpec.cz - gapHalf - segD / 2, 0.7, segD, wallTex, zSpec.accentNum, true);
+      addWallSegment(zSpec.cx - hw - 0.35, zSpec.cz + gapHalf + segD / 2, 0.7, segD, wallTex, zSpec.accentNum, true);
+    } else {
+      addWallSegment(zSpec.cx - hw - 0.35, zSpec.cz, 0.7, hd * 2 + 0.8, wallTex, zSpec.accentNum, true);
+    }
+
+    // South (+Z) low cutaway curb
+    if (op.S) {
+      const segW = hw - gapHalf;
+      addWallSegment(zSpec.cx - gapHalf - segW / 2, zSpec.cz + hd + 0.25, segW, 0.5, wallTex, zSpec.accentNum, false);
+      addWallSegment(zSpec.cx + gapHalf + segW / 2, zSpec.cz + hd + 0.25, segW, 0.5, wallTex, zSpec.accentNum, false);
+    } else {
+      addWallSegment(zSpec.cx, zSpec.cz + hd + 0.25, hw * 2 + 0.6, 0.5, wallTex, zSpec.accentNum, false);
+    }
+
+    // East (+X) low cutaway curb
+    if (op.E) {
+      const segD = hd - gapHalf;
+      addWallSegment(zSpec.cx + hw + 0.25, zSpec.cz - gapHalf - segD / 2, 0.5, segD, wallTex, zSpec.accentNum, false);
+      addWallSegment(zSpec.cx + hw + 0.25, zSpec.cz + gapHalf + segD / 2, 0.5, segD, wallTex, zSpec.accentNum, false);
+    } else {
+      addWallSegment(zSpec.cx + hw + 0.25, zSpec.cz, 0.5, hd * 2 + 0.6, wallTex, zSpec.accentNum, false);
+    }
+
+    // Tactical voxel cover pillars inside each sector (2 symmetric pillars per room, clear of bridges!)
+    const pillarOffsets =
+      zSpec.id === 'boss'
+        ? [
+            { ox: -5.4, oz: -5.4 },
+            { ox: 5.4, oz: -5.4 },
+          ]
+        : [
+            { ox: -5.2, oz: -4.8 },
+            { ox: 5.2, oz: 4.8 },
+          ];
+    for (const po of pillarOffsets) {
+      const px = zSpec.cx + po.ox;
+      const pz = zSpec.cz + po.oz;
+      const body = makeBox(1.9, 2.2, 1.9, 0x223342);
+      body.position.set(px, 1.1, pz);
+      const band = makeBox(2.02, 0.24, 2.02, zSpec.accentNum, {
+        emissive: zSpec.accentNum,
+        emissiveIntensity: 1.0,
+      });
+      band.position.set(px, 1.75, pz);
+      const cap = makeBox(2.05, 0.22, 2.05, 0xeab308, { emissive: 0xca8a04, emissiveIntensity: 0.45 });
+      cap.position.set(px, 2.3, pz);
+      group.add(body, band, cap);
+      obstacles.push({ x: px, z: pz, halfW: 1.05, halfD: 1.05 });
+    }
   }
 
-  return { group, obstacles };
+  // Build the 5 glowing connecting corridors (bridges) with LED signboards!
+  const bridges: {
+    cx: number;
+    cz: number;
+    w: number;
+    d: number;
+    label: string;
+    colorHex: string;
+    colorNum: number;
+  }[] = [
+    { cx: -12.5, cz: 0, w: 4.2, d: 6.4, label: 'LV.3 ARMORY', colorHex: '#38bdf8', colorNum: 0x38bdf8 },
+    { cx: 12.5, cz: 0, w: 4.2, d: 6.4, label: 'LV.7 VAULT', colorHex: '#facc15', colorNum: 0xfacc15 },
+    { cx: 0, cz: -12.5, w: 6.4, d: 4.2, label: 'LV.5 REACTOR', colorHex: '#c084fc', colorNum: 0xc084fc },
+    { cx: -24, cz: -12.5, w: 6.4, d: 4.2, label: 'LV.10 BOSS', colorHex: '#fb7185', colorNum: 0xfb7185 },
+    { cx: -12.5, cz: -24, w: 4.2, d: 6.4, label: 'LV.10 BOSS', colorHex: '#fb7185', colorNum: 0xfb7185 },
+  ];
+
+  for (const b of bridges) {
+    const bMesh = makeBox(b.w, 1.15, b.d, 0x263847);
+    bMesh.position.set(b.cx, -0.58, b.cz);
+    const strip = new THREE.Mesh(
+      new THREE.PlaneGeometry(b.w - 0.4, b.d - 0.4),
+      new THREE.MeshBasicMaterial({ color: b.colorNum, transparent: true, opacity: 0.22 })
+    );
+    strip.rotation.x = -Math.PI / 2;
+    strip.position.set(b.cx, 0.02, b.cz);
+
+    // Glowing side rails on bridges
+    if (b.w < b.d) {
+      // East-West bridge -> rails on N/S
+      const nRail = makeBox(b.w, 0.24, 0.24, b.colorNum, { emissive: b.colorNum, emissiveIntensity: 0.9 });
+      nRail.position.set(b.cx, 0.14, b.cz - b.d / 2);
+      const sRail = makeBox(b.w, 0.24, 0.24, b.colorNum, { emissive: b.colorNum, emissiveIntensity: 0.9 });
+      sRail.position.set(b.cx, 0.14, b.cz + b.d / 2);
+      group.add(nRail, sRail);
+    } else {
+      const wRail = makeBox(0.24, 0.24, b.d, b.colorNum, { emissive: b.colorNum, emissiveIntensity: 0.9 });
+      wRail.position.set(b.cx - b.w / 2, 0.14, b.cz);
+      const eRail = makeBox(0.24, 0.24, b.d, b.colorNum, { emissive: b.colorNum, emissiveIntensity: 0.9 });
+      eRail.position.set(b.cx + b.w / 2, 0.14, b.cz);
+      group.add(wRail, eRail);
+    }
+
+    // Floating bridge sign strip on floor
+    const signTex = createGateLedTexture(b.label, b.colorHex);
+    const signPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.2, 0.8),
+      new THREE.MeshBasicMaterial({ map: signTex, transparent: true, opacity: 0.9 })
+    );
+    signPlane.rotation.x = -Math.PI / 2;
+    signPlane.position.set(b.cx, 0.04, b.cz);
+    group.add(bMesh, strip, signPlane);
+
+    walkableRects.push({
+      minX: b.cx - b.w / 2 - 1.2,
+      maxX: b.cx + b.w / 2 + 1.2,
+      minZ: b.cz - b.d / 2 - 1.2,
+      maxZ: b.cz + b.d / 2 + 1.2,
+    });
+  }
+
+  return { group, walkableRects, obstacles };
 }

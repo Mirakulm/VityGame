@@ -24,19 +24,31 @@ import {
 import firebaseConfig from '../firebase-applet-config.json';
 import {
   type AvatarId,
+  type GearItem,
+  type GearSlot,
   type MetaUpgradeKey,
   type PlayerProfile,
+  type PlayerVault,
   type RunRecord,
   type RunSummary,
   type TacticalLog,
   META_UPGRADES,
   createDefaultProfile,
+  createDefaultVault,
   getUpgradeCost,
 } from './data/gameData';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+
+const VALID_AVATARS: AvatarId[] = ['chrono', 'sakura', 'gilded', 'hacker'];
+const GUEST_VAULT_KEY = 'vitygame_v4_guest_vault';
+const GUEST_GOLD_KEY = 'vitygame_v4_guest_gold';
+
+function sanitizeAvatarId(val: unknown): AvatarId {
+  return VALID_AVATARS.includes(val as AvatarId) ? (val as AvatarId) : 'chrono';
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -162,6 +174,62 @@ export function watchAuthState(callback: (user: User | null) => void): Unsubscri
   return onAuthStateChanged(auth, callback);
 }
 
+// ==================== LOCAL GUEST STORAGE FOR ZERO-FRICTION CRYO VAULT ====================
+export function loadGuestVault(): PlayerVault {
+  try {
+    const raw = localStorage.getItem(GUEST_VAULT_KEY);
+    if (!raw) return createDefaultVault('guest');
+    const parsed = JSON.parse(raw) as Partial<PlayerVault>;
+    return {
+      ownerId: 'guest',
+      npcRescued: Boolean(parsed.npcRescued),
+      frozenGear: Array.isArray(parsed.frozenGear) ? parsed.frozenGear.slice(0, 12) : [],
+      permanentGear: Array.isArray(parsed.permanentGear) ? parsed.permanentGear.slice(0, 12) : [],
+      equippedWeaponId: typeof parsed.equippedWeaponId === 'string' ? parsed.equippedWeaponId : null,
+      equippedArmorId: typeof parsed.equippedArmorId === 'string' ? parsed.equippedArmorId : null,
+      equippedPetId: typeof parsed.equippedPetId === 'string' ? parsed.equippedPetId : null,
+    };
+  } catch {
+    return createDefaultVault('guest');
+  }
+}
+
+export function saveGuestVault(vault: PlayerVault): void {
+  try {
+    localStorage.setItem(GUEST_VAULT_KEY, JSON.stringify(vault));
+  } catch {
+    // ignore storage quota
+  }
+}
+
+export function loadGuestGold(): number {
+  try {
+    const n = Number(localStorage.getItem(GUEST_GOLD_KEY));
+    return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function saveGuestGold(gold: number): void {
+  try {
+    localStorage.setItem(GUEST_GOLD_KEY, String(Math.max(0, Math.round(gold))));
+  } catch {
+    // ignore storage quota
+  }
+}
+
+function safeParseGearList(jsonStr: unknown): GearItem[] {
+  if (typeof jsonStr !== 'string') return [];
+  try {
+    const arr = JSON.parse(jsonStr);
+    return Array.isArray(arr) ? (arr as GearItem[]).slice(0, 12) : [];
+  } catch {
+    return [];
+  }
+}
+
+// ==================== FIRESTORE SUBSCRIPTIONS ====================
 export function subscribePlayerProfile(
   uid: string,
   fallbackName: string,
@@ -177,9 +245,7 @@ export function subscribePlayerProfile(
         onData({
           ownerId: String(d.ownerId || uid),
           displayName: String(d.displayName || fallbackName).slice(0, 40),
-          selectedAvatar: (['chrono', 'sakura', 'gilded'].includes(d.selectedAvatar)
-            ? d.selectedAvatar
-            : 'chrono') as AvatarId,
+          selectedAvatar: sanitizeAvatarId(d.selectedAvatar),
           totalGold: Number(d.totalGold) || 0,
           bestScore: Number(d.bestScore) || 0,
           bestWave: Number(d.bestWave) || 1,
@@ -205,6 +271,163 @@ export function subscribePlayerProfile(
   );
 }
 
+export function subscribePlayerVault(
+  uid: string,
+  onData: (vault: PlayerVault) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const ref = doc(db, 'playerVaults', uid);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (snap.exists()) {
+        const d = snap.data();
+        onData({
+          ownerId: String(d.ownerId || uid),
+          npcRescued: Boolean(d.npcRescued),
+          frozenGear: safeParseGearList(d.frozenGearJson),
+          permanentGear: safeParseGearList(d.permanentGearJson),
+          equippedWeaponId: d.equippedWeaponId ? String(d.equippedWeaponId) : null,
+          equippedArmorId: d.equippedArmorId ? String(d.equippedArmorId) : null,
+          equippedPetId: d.equippedPetId ? String(d.equippedPetId) : null,
+          updatedAt: d.updatedAt,
+        });
+      } else {
+        onData(createDefaultVault(uid));
+      }
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.GET, `playerVaults/${uid}`);
+      } catch (wrapped) {
+        onError(wrapped as Error);
+      }
+    }
+  );
+}
+
+export async function saveVaultState(vault: PlayerVault): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) {
+    saveGuestVault({ ...vault, ownerId: 'guest' });
+    return;
+  }
+
+  const trimmedFrozen = vault.frozenGear.slice(0, 12);
+  const trimmedPerm = vault.permanentGear.slice(0, 12);
+  const frozenGearJson = JSON.stringify(trimmedFrozen).slice(0, 23900);
+  const permanentGearJson = JSON.stringify(trimmedPerm).slice(0, 23900);
+
+  const path = `playerVaults/${user.uid}`;
+  const ref = doc(db, 'playerVaults', user.uid);
+  try {
+    await setDoc(ref, {
+      ownerId: user.uid,
+      npcRescued: Boolean(vault.npcRescued),
+      frozenGearJson: frozenGearJson.length >= 2 ? frozenGearJson : '[]',
+      permanentGearJson: permanentGearJson.length >= 2 ? permanentGearJson : '[]',
+      equippedWeaponId: (vault.equippedWeaponId || '').slice(0, 64),
+      equippedArmorId: (vault.equippedArmorId || '').slice(0, 64),
+      equippedPetId: (vault.equippedPetId || '').slice(0, 64),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function permanentizeFrozenGear(
+  vault: PlayerVault,
+  itemUid: string,
+  availableGold: number
+): Promise<{ ok: boolean; message: string; updatedVault?: PlayerVault; newGuestGold?: number }> {
+  const idx = vault.frozenGear.findIndex((g) => g.uid === itemUid);
+  if (idx === -1) return { ok: false, message: '冷凍倉內找不到此裝備。' };
+
+  const item = vault.frozenGear[idx];
+  if (vault.permanentGear.length >= 12) {
+    return { ok: false, message: '永久裝備庫已滿（上限 12 件），請先分解舊裝備。' };
+  }
+  if (availableGold < item.permanentizeCost) {
+    return {
+      ok: false,
+      message: `堡壘金幣不足（需要 ◆ ${item.permanentizeCost}，目前 ◆ ${availableGold}）。`,
+    };
+  }
+
+  const permItem: GearItem = { ...item, isPermanent: true };
+  const nextVault: PlayerVault = {
+    ...vault,
+    frozenGear: vault.frozenGear.filter((g) => g.uid !== itemUid),
+    permanentGear: [permItem, ...vault.permanentGear].slice(0, 12),
+    equippedWeaponId: item.slot === 'weapon' ? permItem.uid : vault.equippedWeaponId,
+    equippedArmorId: item.slot === 'armor' ? permItem.uid : vault.equippedArmorId,
+    equippedPetId: item.slot === 'pet' ? permItem.uid : vault.equippedPetId,
+  };
+
+  const user = auth.currentUser;
+  if (!user) {
+    const newGuestGold = Math.max(0, availableGold - item.permanentizeCost);
+    saveGuestGold(newGuestGold);
+    saveGuestVault(nextVault);
+    return {
+      ok: true,
+      message: `⚡ 已將【${item.name}】永久化並自動裝備！`,
+      updatedVault: nextVault,
+      newGuestGold,
+    };
+  }
+
+  // Deduct gold from Firestore playerProfiles/{uid}
+  const profileRef = doc(db, 'playerProfiles', user.uid);
+  try {
+    const snap = await getDoc(profileRef);
+    const prev = snap.exists()
+      ? (snap.data() as PlayerProfile)
+      : createDefaultProfile(user.uid, user.displayName || '零秒特工');
+    const curGold = Number(prev.totalGold) || 0;
+    if (curGold < item.permanentizeCost) {
+      return { ok: false, message: `雲端堡壘金幣不足（需要 ◆ ${item.permanentizeCost}）。` };
+    }
+    await setDoc(profileRef, {
+      ownerId: user.uid,
+      displayName: (prev.displayName || user.displayName || '零秒特工').slice(0, 40),
+      selectedAvatar: sanitizeAvatarId(prev.selectedAvatar),
+      totalGold: curGold - item.permanentizeCost,
+      bestScore: Math.max(0, Number(prev.bestScore) || 0),
+      bestWave: Math.max(1, Number(prev.bestWave) || 1),
+      bestZeroDepth: Math.max(0, Number(prev.bestZeroDepth) || 0),
+      totalRuns: Math.max(0, Number(prev.totalRuns) || 0),
+      maxTimeLevel: Math.min(10, Math.max(0, Number(prev.maxTimeLevel) || 0)),
+      damageLevel: Math.min(10, Math.max(0, Number(prev.damageLevel) || 0)),
+      stopGaugeLevel: Math.min(10, Math.max(0, Number(prev.stopGaugeLevel) || 0)),
+      goldBoostLevel: Math.min(10, Math.max(0, Number(prev.goldBoostLevel) || 0)),
+      updatedAt: serverTimestamp(),
+    });
+    await saveVaultState(nextVault);
+    return {
+      ok: true,
+      message: `⚡ 已將【${item.name}】永久化並同步雲端！往後每局自帶出擊！`,
+      updatedVault: nextVault,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `playerProfiles/${user.uid}`);
+  }
+}
+
+export async function toggleEquipPermanentGear(
+  vault: PlayerVault,
+  slot: GearSlot,
+  itemUid: string | null
+): Promise<PlayerVault> {
+  const nextVault: PlayerVault = { ...vault };
+  if (slot === 'weapon') nextVault.equippedWeaponId = nextVault.equippedWeaponId === itemUid ? null : itemUid;
+  else if (slot === 'armor') nextVault.equippedArmorId = nextVault.equippedArmorId === itemUid ? null : itemUid;
+  else nextVault.equippedPetId = nextVault.equippedPetId === itemUid ? null : itemUid;
+  await saveVaultState(nextVault);
+  return nextVault;
+}
+
 export function subscribeLeaderboard(
   onData: (records: RunRecord[]) => void,
   onError: (err: Error) => void
@@ -220,9 +443,7 @@ export function subscribeLeaderboard(
             id: d.id,
             ownerId: String(data.ownerId || ''),
             playerName: String(data.playerName || '匿名特工'),
-            avatarId: (['chrono', 'sakura', 'gilded'].includes(data.avatarId)
-              ? data.avatarId
-              : 'chrono') as AvatarId,
+            avatarId: sanitizeAvatarId(data.avatarId),
             score: Number(data.score) || 0,
             wave: Number(data.wave) || 1,
             zeroDepth: Number(data.zeroDepth) || 0,
@@ -263,9 +484,7 @@ export function subscribeTacticalLogs(
           return {
             id: d.id,
             ownerId: String(data.ownerId || uid),
-            avatarId: (['chrono', 'sakura', 'gilded'].includes(data.avatarId)
-              ? data.avatarId
-              : 'chrono') as AvatarId,
+            avatarId: sanitizeAvatarId(data.avatarId),
             wave: Number(data.wave) || 1,
             score: Number(data.score) || 0,
             buildTitle: String(data.buildTitle || ''),
@@ -427,9 +646,7 @@ export async function buyMetaUpgrade(
     const updated: PlayerProfile = {
       ownerId: user.uid,
       displayName: (prev.displayName || user.displayName || '零秒特工').slice(0, 40),
-      selectedAvatar: (['chrono', 'sakura', 'gilded'].includes(prev.selectedAvatar)
-        ? prev.selectedAvatar
-        : 'chrono') as AvatarId,
+      selectedAvatar: sanitizeAvatarId(prev.selectedAvatar),
       totalGold: currentGold - cost,
       bestScore: Math.max(0, Number(prev.bestScore) || 0),
       bestWave: Math.max(1, Number(prev.bestWave) || 1),
