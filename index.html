@@ -6,76 +6,117 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#070a14" />
+    <meta name="theme-color" content="#060913" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <title>零秒行動 ZERO SECOND — 時間停止動作 Roguelike</title>
+    <title>零秒行動 ZERO SECOND — 2.5D 時間停止動作 Roguelike</title>
   </head>
   <body>
     <div id="app">
-      <!-- Phaser Game Canvas Mount -->
-      <div id="game-root" aria-label="遊戲戰場畫布"></div>
+      <!-- Three.js 2.5D Voxel Dungeon Canvas Mount -->
+      <div id="game-root" aria-label="2.5D 體素地牢戰場"></div>
 
-      <!-- In-Game Mobile-First HUD -->
+      <!-- Portrait Two-Thumb In-Game HUD -->
       <div id="hud" class="hud hidden">
-        <div class="hud-top">
-          <div class="hud-left-stats">
-            <div class="wave-badge" id="hud-wave">WAVE 1</div>
-            <div class="hp-row" id="hud-hp-row" aria-label="生命值"></div>
-          </div>
-
-          <div class="timer-card" id="hud-timer-card">
-            <div class="timer-label" id="hud-timer-label">剩餘時間</div>
-            <div class="timer-value" id="hud-timer">30.0</div>
-          </div>
-
-          <div class="hud-right-actions">
-            <div class="mini-stat-col">
-              <span class="mini-gold" id="hud-gold">◆ 0</span>
-              <span class="mini-kills" id="hud-kills">✕ 0</span>
+        <div class="hud-top-stack">
+          <div class="hud-top">
+            <div class="hud-left-stats">
+              <div class="wave-badge" id="hud-room">R1・廢墟前哨房</div>
+              <div class="room-sub-line">
+                <span id="hud-enemies" class="enemies-pill">敵人 5</span>
+                <span id="hud-gold" class="mini-gold">◆ 0</span>
+              </div>
+              <div class="hp-row" id="hud-hp-row" aria-label="生命值"></div>
             </div>
-            <button id="btn-mute" class="icon-btn" type="button" title="切換音效" aria-label="切換音效">🔊</button>
-            <button id="btn-pause" class="icon-btn" type="button" title="暫停" aria-label="暫停">⏸</button>
-          </div>
-        </div>
 
-        <div class="xp-bar-track" aria-label="升級經驗值">
-          <div class="xp-bar-fill" id="hud-xp-fill"></div>
-          <span class="xp-bar-text" id="hud-xp-text">LV.1</span>
+            <div class="timer-card" id="hud-timer-card">
+              <div class="timer-label" id="hud-timer-label">剩餘時間</div>
+              <div class="timer-value" id="hud-timer">30.0</div>
+            </div>
+
+            <div class="hud-right-actions">
+              <button id="btn-mute" class="icon-btn" type="button" title="切換音效" aria-label="切換音效">🔊</button>
+              <button id="btn-pause" class="icon-btn" type="button" title="暫停" aria-label="暫停">⏸</button>
+            </div>
+          </div>
+
+          <div class="weapon-xp-strip">
+            <div class="equipped-weapon-pill" id="hud-weapon-pill">⚔️ 一般・時空雙刃</div>
+            <div class="xp-bar-track" aria-label="升級經驗值">
+              <div class="xp-bar-fill" id="hud-xp-fill"></div>
+              <span class="xp-bar-text" id="hud-xp-text">LV.1</span>
+            </div>
+          </div>
+
+          <!-- Boss HP Bar -->
+          <div id="boss-hp-wrap" class="boss-hp-wrap hidden">
+            <div class="boss-hp-label" id="boss-hp-name">BOSS・次元審判機</div>
+            <div class="boss-hp-track">
+              <div class="boss-hp-fill" id="boss-hp-fill"></div>
+            </div>
+          </div>
         </div>
 
         <div id="hud-banner" class="hud-banner hidden"></div>
 
-        <!-- Bottom-right Thumb Controls for Mobile & Touch -->
-        <div class="touch-controls">
-          <div class="touch-hint" id="touch-hint">左側拖曳移動・自動瞄準射擊・空白鍵時停 / Shift閃避</div>
-          <div class="action-buttons">
-            <button id="btn-dash" class="dash-btn" type="button" aria-label="閃避衝刺">
-              <span class="btn-main-text">閃避</span>
-              <span class="btn-sub-text" id="dash-cd-text">READY</span>
-            </button>
-            <button id="btn-timestop" class="timestop-btn" type="button" aria-label="時間停止">
-              <svg class="gauge-ring" viewBox="0 0 100 100" aria-hidden="true">
-                <circle class="gauge-bg" cx="50" cy="50" r="44"></circle>
-                <circle class="gauge-fg" id="timestop-ring" cx="50" cy="50" r="44"></circle>
-              </svg>
-              <span class="btn-main-text" id="timestop-label">時停</span>
-              <span class="btn-sub-text" id="timestop-pct">100%</span>
-            </button>
+        <!-- Quick Portal Enter Prompt -->
+        <div id="portal-prompt-wrap" class="portal-prompt-wrap hidden">
+          <button id="btn-enter-portal" class="portal-enter-btn" type="button"></button>
+        </div>
+
+        <!-- Portrait Two-Thumb Ergonomic Control Dock -->
+        <div class="portrait-dock">
+          <!-- Left Thumb Dedicated Virtual Joystick Pad -->
+          <div id="joystick-zone" class="joystick-zone" aria-label="左手移動搖桿">
+            <div id="joy-ring" class="joy-ring">
+              <div id="joy-knob" class="joy-knob"></div>
+            </div>
+            <span class="joy-hint">左手拖曳移動</span>
+          </div>
+
+          <!-- Right Thumb 4-Action Ergonomic Arc -->
+          <div class="right-thumb-cluster">
+            <div class="skill-row">
+              <button id="btn-skill1" class="skill-btn s1" type="button" aria-label="主動技能一">
+                <span class="skill-icon" id="skill1-icon">⚡</span>
+                <span class="skill-name" id="skill1-name">閃斬</span>
+                <span class="skill-cd hidden" id="skill1-cd"></span>
+              </button>
+              <button id="btn-skill2" class="skill-btn s2" type="button" aria-label="必殺技能二">
+                <span class="skill-icon" id="skill2-icon">🌀</span>
+                <span class="skill-name" id="skill2-name">塌縮</span>
+                <span class="skill-cd hidden" id="skill2-cd"></span>
+              </button>
+            </div>
+
+            <div class="core-row">
+              <button id="btn-dash" class="dash-btn" type="button" aria-label="閃避衝刺">
+                <span class="btn-main-text">閃避</span>
+                <span class="btn-sub-text" id="dash-cd-text">READY</span>
+              </button>
+              <button id="btn-timestop" class="timestop-btn" type="button" aria-label="時間停止">
+                <svg class="gauge-ring" viewBox="0 0 100 100" aria-hidden="true">
+                  <circle class="gauge-bg" cx="50" cy="50" r="44"></circle>
+                  <circle class="gauge-fg" id="timestop-ring" cx="50" cy="50" r="44"></circle>
+                </svg>
+                <span class="btn-main-text" id="timestop-label">時停</span>
+                <span class="btn-sub-text" id="timestop-pct">100%</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
 
-      <!-- Main Hangar / Title Screen (No Login Wall) -->
+      <!-- Underground Bunker / Hangar Overlay (No Login Wall) -->
       <div id="hangar-overlay" class="overlay">
         <div class="hangar-shell">
           <header class="hangar-header">
             <div class="brand-block">
-              <span class="brand-kicker">TIME-STOP ACTION ROGUELIKE</span>
+              <span class="brand-kicker">2.5D VOXEL TIME-STOP ROGUELIKE</span>
               <h1 class="brand-title">零秒行動 <span>ZERO SECOND</span></h1>
             </div>
             <div class="auth-block" id="auth-block">
-              <button id="btn-signin" class="auth-btn" type="button">使用 Google 登入同步</button>
+              <button id="btn-signin" class="auth-btn" type="button">Google 登入同步</button>
               <div id="auth-user-pill" class="user-pill hidden">
                 <span id="auth-user-name" class="user-name"></span>
                 <button id="btn-signout" class="ghost-mini-btn" type="button">登出</button>
@@ -85,10 +126,9 @@
 
           <div id="auth-alert" class="alert-banner hidden" role="alert"></div>
 
-          <!-- Top summary strip -->
           <div class="profile-strip">
             <div class="profile-stat">
-              <span class="stat-label">持有金幣</span>
+              <span class="stat-label">堡壘金幣</span>
               <strong id="profile-gold" class="stat-val gold">0</strong>
             </div>
             <div class="profile-stat">
@@ -96,8 +136,8 @@
               <strong id="profile-best-score" class="stat-val cyan">0</strong>
             </div>
             <div class="profile-stat">
-              <span class="stat-label">最高波次</span>
-              <strong id="profile-best-wave" class="stat-val">W1</strong>
+              <span class="stat-label">最遠房數</span>
+              <strong id="profile-best-wave" class="stat-val">R1</strong>
             </div>
             <div class="profile-stat">
               <span class="stat-label">ZERO 次元</span>
@@ -105,53 +145,81 @@
             </div>
           </div>
 
-          <!-- Navigation Tabs -->
           <nav class="hangar-tabs" role="tablist">
-            <button class="tab-btn active" data-tab="play" type="button" role="tab">出擊準備</button>
-            <button class="tab-btn" data-tab="upgrades" type="button" role="tab">機體強化</button>
+            <button class="tab-btn active" data-tab="play" type="button" role="tab">地下堡壘</button>
+            <button class="tab-btn" data-tab="upgrades" type="button" role="tab">時光機強化</button>
             <button class="tab-btn" data-tab="leaderboard" type="button" role="tab">ZERO 排行</button>
             <button class="tab-btn" data-tab="tactics" type="button" role="tab">戰術診斷</button>
           </nav>
 
-          <!-- Tab 1: Avatar Selection & Launch -->
           <section id="tab-play" class="tab-panel active">
-            <div class="section-caption">選擇出擊化身（手機支援左手拖曳移動、右手一鍵時停與自動索敵）</div>
+            <div class="section-caption">
+              直式雙手操作：左手移動、右手雙主動技＋閃避＋極限時停，逐間破房刷武器與衝擊 BOSS！
+            </div>
             <div id="avatar-grid" class="avatar-grid"></div>
             <div class="launch-bar">
               <button id="btn-start-game" class="primary-cta" type="button">
-                <span>啟動 30.0 秒零秒挑戰</span>
-                <small>立即遊玩・不需先登入</small>
+                <span>穿越時空傳送門（30.0 秒挑戰）</span>
+                <small>立即出擊・支援手機直式雙手與電腦鍵盤</small>
               </button>
             </div>
           </section>
 
-          <!-- Tab 2: Meta Upgrades -->
           <section id="tab-upgrades" class="tab-panel">
-            <div class="section-caption">使用局內累積的金幣永久強化機體，並自動同步至雲端存檔</div>
+            <div class="section-caption">在地下堡壘消耗金幣永久強化時光機與基礎武裝</div>
             <div id="upgrade-grid" class="upgrade-grid"></div>
           </section>
 
-          <!-- Tab 3: Leaderboard & History -->
           <section id="tab-leaderboard" class="tab-panel">
-            <div class="section-caption">ZERO 次元積分排行與個人戰績紀錄</div>
+            <div class="section-caption">ZERO 次元積分排行榜</div>
             <div id="leaderboard-content" class="list-panel"></div>
           </section>
 
-          <!-- Tab 4: AI Tactical Logs -->
           <section id="tab-tactics" class="tab-panel">
-            <div class="section-caption">AI 流派診斷歷史報告（完局後點擊「AI 戰術診斷」即可產生）</div>
+            <div class="section-caption">AI 流派診斷歷史報告</div>
             <div id="tactics-content" class="list-panel"></div>
           </section>
         </div>
       </div>
 
-      <!-- Level-Up Tech Chip Selection Modal -->
+      <!-- Weapon Loot Compare Modal -->
+      <div id="loot-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="拾取武器比較">
+        <div class="modal-card compact-modal loot-modal-card">
+          <span class="modal-kicker">WEAPON DROP・3D 實體武器掉落</span>
+          <h2 class="modal-title" id="loot-title">發現新武器</h2>
+          <div id="loot-compare-body" class="loot-compare-body"></div>
+          <div class="go-actions">
+            <button id="btn-equip-loot" class="primary-cta" type="button">立即裝備換手</button>
+            <button id="btn-salvage-loot" class="secondary-btn" type="button">分解換金幣</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Safe Shop Room Modal ("艾昂補給站") -->
+      <div id="shop-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="艾昂次元補給站">
+        <div class="modal-card">
+          <div class="modal-header">
+            <div>
+              <span class="modal-kicker">SAFE ZONE・倒數時間已暫停</span>
+              <h2 class="modal-title">🛒 艾昂補給站</h2>
+            </div>
+            <div class="shop-header-right">
+              <span id="shop-gold-pill" class="mini-gold">◆ 0</span>
+              <button id="btn-reroll-shop" class="reroll-btn" type="button">重洗商店</button>
+            </div>
+          </div>
+          <div id="shop-items-grid" class="shop-items-grid"></div>
+          <button id="btn-leave-shop" class="primary-cta" type="button">離開補給站・開啟傳送門</button>
+        </div>
+      </div>
+
+      <!-- Level-Up / Chip Room Modal -->
       <div id="chip-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="選擇技術晶片">
         <div class="modal-card chip-modal-card">
           <div class="modal-header">
             <div>
-              <span class="modal-kicker">LEVEL UP・技術晶片</span>
-              <h2 class="modal-title">選擇一項詞綴強化流派</h2>
+              <span class="modal-kicker">TECH CHIP・技術晶片選擇</span>
+              <h2 class="modal-title">強化你的時停流派</h2>
             </div>
             <button id="btn-reroll-chips" class="reroll-btn" type="button">重洗詞綴 (◆ 25)</button>
           </div>
@@ -163,10 +231,10 @@
       <div id="pause-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="遊戲暫停">
         <div class="modal-card compact-modal">
           <h2 class="modal-title">行動已暫停</h2>
-          <p class="modal-desc">時間領域已安全鎖定，你可以隨時繼續戰鬥或返回機庫。</p>
+          <p class="modal-desc">時間領域已安全鎖定，電腦操作：WASD 移動、空白鍵時停、Shift 閃避、J/K 放雙技能。</p>
           <div class="modal-actions-stack">
-            <button id="btn-resume" class="primary-cta" type="button">繼續戰鬥</button>
-            <button id="btn-abort-run" class="secondary-btn" type="button">結束本局並結算</button>
+            <button id="btn-resume" class="primary-cta" type="button">繼續破房戰鬥</button>
+            <button id="btn-abort-run" class="secondary-btn" type="button">傳回地下堡壘並結算</button>
           </div>
         </div>
       </div>
@@ -174,11 +242,9 @@
       <!-- Run Over / Settlement Modal -->
       <div id="gameover-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="戰局結算">
         <div class="modal-card gameover-card">
-          <span class="modal-kicker" id="go-kicker">TIME DEPLETED・零秒歸零</span>
+          <span class="modal-kicker" id="go-kicker">TIME DEPLETED・傳回地下堡壘</span>
           <h2 class="modal-title" id="go-title">行動結算</h2>
-
           <div class="go-stats-grid" id="go-stats-grid"></div>
-
           <div class="go-chips-row" id="go-chips-row"></div>
 
           <div id="go-ai-panel" class="ai-report-box hidden">
@@ -197,8 +263,8 @@
             <button id="btn-ai-advice" class="ai-cta" type="button">AI 戰術流派診斷</button>
           </div>
           <div class="go-footer-actions">
-            <button id="btn-play-again" class="primary-cta" type="button">再戰一局</button>
-            <button id="btn-back-hangar" class="secondary-btn" type="button">返回機庫</button>
+            <button id="btn-play-again" class="primary-cta" type="button">再次穿越挑戰</button>
+            <button id="btn-back-hangar" class="secondary-btn" type="button">返回地下堡壘</button>
           </div>
         </div>
       </div>

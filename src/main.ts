@@ -4,12 +4,14 @@ import type { Unsubscribe } from 'firebase/firestore';
 import {
   AVATARS,
   META_UPGRADES,
+  WEAPONS,
   type AvatarId,
   type PlayerProfile,
   type RunRecord,
   type RunSummary,
   type TacticalLog,
   type TechChipSpec,
+  type WeaponInstance,
   getAvatarById,
   getChipById,
   getUpgradeCost,
@@ -30,33 +32,56 @@ import {
   watchAuthState,
 } from './firebase';
 import { soundEngine } from './audio/soundEngine';
-import { createZeroSecondGame, type GameController } from './game/createGame';
-import type { HudSnapshot } from './game/ZeroSecondScene';
+import {
+  ZeroSecond3DEngine,
+  type HudSnapshot,
+  type ShopItem,
+} from './game/ZeroSecond3DEngine';
 
-// Normalize 127.0.0.1 to localhost upfront for Firebase Auth compatibility
 normalizeLocalhostIfNeeded();
 
 // DOM references
 const gameRoot = document.getElementById('game-root') as HTMLElement;
 const hudEl = document.getElementById('hud') as HTMLElement;
 const hangarOverlay = document.getElementById('hangar-overlay') as HTMLElement;
+const lootModal = document.getElementById('loot-modal') as HTMLElement;
+const shopModal = document.getElementById('shop-modal') as HTMLElement;
 const chipModal = document.getElementById('chip-modal') as HTMLElement;
 const pauseModal = document.getElementById('pause-modal') as HTMLElement;
 const gameOverModal = document.getElementById('gameover-modal') as HTMLElement;
 
-const hudWave = document.getElementById('hud-wave') as HTMLElement;
+const hudRoom = document.getElementById('hud-room') as HTMLElement;
+const hudEnemies = document.getElementById('hud-enemies') as HTMLElement;
+const hudGold = document.getElementById('hud-gold') as HTMLElement;
 const hudHpRow = document.getElementById('hud-hp-row') as HTMLElement;
 const hudTimerCard = document.getElementById('hud-timer-card') as HTMLElement;
 const hudTimerLabel = document.getElementById('hud-timer-label') as HTMLElement;
 const hudTimer = document.getElementById('hud-timer') as HTMLElement;
-const hudGold = document.getElementById('hud-gold') as HTMLElement;
-const hudKills = document.getElementById('hud-kills') as HTMLElement;
+const hudWeaponPill = document.getElementById('hud-weapon-pill') as HTMLElement;
 const hudXpFill = document.getElementById('hud-xp-fill') as HTMLElement;
 const hudXpText = document.getElementById('hud-xp-text') as HTMLElement;
+const bossHpWrap = document.getElementById('boss-hp-wrap') as HTMLElement;
+const bossHpName = document.getElementById('boss-hp-name') as HTMLElement;
+const bossHpFill = document.getElementById('boss-hp-fill') as HTMLElement;
 const hudBanner = document.getElementById('hud-banner') as HTMLElement;
+const portalPromptWrap = document.getElementById('portal-prompt-wrap') as HTMLElement;
+const btnEnterPortal = document.getElementById('btn-enter-portal') as HTMLButtonElement;
+
+// Portrait Two-Thumb Controls
+const joystickZone = document.getElementById('joystick-zone') as HTMLElement;
+const joyRing = document.getElementById('joy-ring') as HTMLElement;
+const joyKnob = document.getElementById('joy-knob') as HTMLElement;
 
 const btnMute = document.getElementById('btn-mute') as HTMLButtonElement;
 const btnPause = document.getElementById('btn-pause') as HTMLButtonElement;
+const btnSkill1 = document.getElementById('btn-skill1') as HTMLButtonElement;
+const skill1Icon = document.getElementById('skill1-icon') as HTMLElement;
+const skill1Name = document.getElementById('skill1-name') as HTMLElement;
+const skill1CdEl = document.getElementById('skill1-cd') as HTMLElement;
+const btnSkill2 = document.getElementById('btn-skill2') as HTMLButtonElement;
+const skill2Icon = document.getElementById('skill2-icon') as HTMLElement;
+const skill2Name = document.getElementById('skill2-name') as HTMLElement;
+const skill2CdEl = document.getElementById('skill2-cd') as HTMLElement;
 const btnDash = document.getElementById('btn-dash') as HTMLButtonElement;
 const dashCdText = document.getElementById('dash-cd-text') as HTMLElement;
 const btnTimeStop = document.getElementById('btn-timestop') as HTMLButtonElement;
@@ -64,6 +89,7 @@ const timeStopRing = document.getElementById('timestop-ring') as unknown as SVGC
 const timeStopLabel = document.getElementById('timestop-label') as HTMLElement;
 const timeStopPct = document.getElementById('timestop-pct') as HTMLElement;
 
+// Hangar & Auth
 const btnSignIn = document.getElementById('btn-signin') as HTMLButtonElement;
 const btnSignOut = document.getElementById('btn-signout') as HTMLButtonElement;
 const authUserPill = document.getElementById('auth-user-pill') as HTMLElement;
@@ -79,8 +105,19 @@ const avatarGrid = document.getElementById('avatar-grid') as HTMLElement;
 const upgradeGrid = document.getElementById('upgrade-grid') as HTMLElement;
 const leaderboardContent = document.getElementById('leaderboard-content') as HTMLElement;
 const tacticsContent = document.getElementById('tactics-content') as HTMLElement;
-
 const btnStartGame = document.getElementById('btn-start-game') as HTMLButtonElement;
+
+// Loot, Shop, Chip, Pause, GameOver Modals
+const lootTitle = document.getElementById('loot-title') as HTMLElement;
+const lootCompareBody = document.getElementById('loot-compare-body') as HTMLElement;
+const btnEquipLoot = document.getElementById('btn-equip-loot') as HTMLButtonElement;
+const btnSalvageLoot = document.getElementById('btn-salvage-loot') as HTMLButtonElement;
+
+const shopGoldPill = document.getElementById('shop-gold-pill') as HTMLElement;
+const btnRerollShop = document.getElementById('btn-reroll-shop') as HTMLButtonElement;
+const shopItemsGrid = document.getElementById('shop-items-grid') as HTMLElement;
+const btnLeaveShop = document.getElementById('btn-leave-shop') as HTMLButtonElement;
+
 const chipOptionsEl = document.getElementById('chip-options') as HTMLElement;
 const btnRerollChips = document.getElementById('btn-reroll-chips') as HTMLButtonElement;
 const btnResume = document.getElementById('btn-resume') as HTMLButtonElement;
@@ -101,7 +138,6 @@ const btnAiAdvice = document.getElementById('btn-ai-advice') as HTMLButtonElemen
 const btnPlayAgain = document.getElementById('btn-play-again') as HTMLButtonElement;
 const btnBackHangar = document.getElementById('btn-back-hangar') as HTMLButtonElement;
 
-// App State
 let currentUser: User | null = null;
 let currentProfile: PlayerProfile | null = null;
 let selectedAvatar: AvatarId = 'chrono';
@@ -116,10 +152,18 @@ let unsubTactics: Unsubscribe | null = null;
 
 const RING_CIRCUMFERENCE = 2 * Math.PI * 44;
 
+function escapeHtml(str: string): string {
+  return str
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
 function showAuthBanner(message: string, withStandaloneLink = false): void {
   authAlert.innerHTML = '';
-  const textNode = document.createTextNode(message);
-  authAlert.appendChild(textNode);
+  authAlert.appendChild(document.createTextNode(message));
   if (withStandaloneLink || isEmbeddedIframe()) {
     const link = document.createElement('a');
     link.href = getStandaloneUrl();
@@ -139,13 +183,14 @@ function clearAuthBanner(): void {
 function renderProfileStrip(): void {
   profileGoldEl.textContent = String(currentProfile?.totalGold ?? 0);
   profileBestScoreEl.textContent = String(currentProfile?.bestScore ?? 0);
-  profileBestWaveEl.textContent = `W${currentProfile?.bestWave ?? 1}`;
+  profileBestWaveEl.textContent = `R${currentProfile?.bestWave ?? 1}`;
   profileBestZeroEl.textContent = `${currentProfile?.bestZeroDepth ?? 0} 層`;
 }
 
 function renderAvatars(): void {
   avatarGrid.innerHTML = '';
   for (const av of AVATARS) {
+    const starter = WEAPONS[av.starterWeapon];
     const card = document.createElement('button');
     card.type = 'button';
     card.className = `avatar-card${selectedAvatar === av.id ? ' selected' : ''}`;
@@ -155,25 +200,36 @@ function renderAvatars(): void {
         <span class="avatar-role">${av.role}</span>
       </div>
       <p class="avatar-desc">${av.description}</p>
+      <div class="avatar-skills-preview">
+        <span class="mini-skill-chip">${starter.icon} ${starter.name}</span>
+        <span class="mini-skill-chip">${av.skill1.icon} ${av.skill1.name}</span>
+        <span class="mini-skill-chip">${av.skill2.icon} ${av.skill2.name}</span>
+      </div>
       <div class="avatar-passive">⏳ 時停特性：${av.timeStopPassive}</div>
     `;
     card.addEventListener('click', () => {
       selectedAvatar = av.id;
       renderAvatars();
+      syncSkillButtonLabels();
       if (currentUser) {
-        saveSelectedAvatar(av.id).catch((err) => {
-          console.error(err);
-        });
+        saveSelectedAvatar(av.id).catch((err) => console.error(err));
       }
     });
     avatarGrid.appendChild(card);
   }
 }
 
+function syncSkillButtonLabels(): void {
+  const av = getAvatarById(selectedAvatar);
+  skill1Icon.textContent = av.skill1.icon;
+  skill1Name.textContent = av.skill1.shortName;
+  skill2Icon.textContent = av.skill2.icon;
+  skill2Name.textContent = av.skill2.shortName;
+}
+
 function renderUpgrades(): void {
   upgradeGrid.innerHTML = '';
   const gold = currentProfile?.totalGold ?? 0;
-
   for (const spec of META_UPGRADES) {
     const lv = currentProfile ? Number(currentProfile[spec.key]) || 0 : 0;
     const isMax = lv >= spec.maxLevel;
@@ -198,8 +254,8 @@ function renderUpgrades(): void {
     buyBtn.textContent = isMax
       ? '已達最高等級'
       : currentUser
-        ? `強化升級（消耗 ◆ ${cost}）`
-        : `登入 Google 並強化（◆ ${cost}）`;
+        ? `強化升級（◆ ${cost}）`
+        : `登入 Google 強化（◆ ${cost}）`;
 
     buyBtn.addEventListener('click', async () => {
       buyBtn.disabled = true;
@@ -217,7 +273,6 @@ function renderUpgrades(): void {
         renderUpgrades();
       }
     });
-
     card.appendChild(buyBtn);
     upgradeGrid.appendChild(card);
   }
@@ -228,11 +283,11 @@ function renderLeaderboard(): void {
   if (!currentUser) {
     const box = document.createElement('div');
     box.className = 'empty-state';
-    box.innerHTML = '<p>登入 Google 帳號即可查看全球 ZERO 次元排行榜，並同步你的個人最高戰績。</p>';
+    box.innerHTML = '<p>登入 Google 帳號即可查看全球 ZERO 次元排行與同步雲端進度。</p>';
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'auth-btn';
-    btn.textContent = '使用 Google 登入查看排行';
+    btn.textContent = 'Google 登入查看排行';
     btn.addEventListener('click', handleManualSignIn);
     box.appendChild(btn);
     leaderboardContent.appendChild(box);
@@ -241,7 +296,7 @@ function renderLeaderboard(): void {
 
   if (leaderboardRecords.length === 0) {
     leaderboardContent.innerHTML =
-      '<div class="empty-state"><p>目前還沒有公開戰績，立刻完成一局並儲存成為 ZERO 次元榜首！</p></div>';
+      '<div class="empty-state"><p>目前還沒有公開紀錄，立即完成一局並儲存成為 ZERO 次元榜首！</p></div>';
     return;
   }
 
@@ -254,7 +309,7 @@ function renderLeaderboard(): void {
       <div class="lb-rank">#${idx + 1}</div>
       <div class="lb-meta">
         <span class="lb-name">${escapeHtml(rec.playerName)}${isMe ? ' (你)' : ''}</span>
-        <span class="lb-sub">${av.name} ・ Wave ${rec.wave} ・ ZERO ${rec.zeroDepth} 層 ・ 擊殺 ${rec.kills}</span>
+        <span class="lb-sub">${av.name} ・ Room ${rec.wave} ・ ZERO ${rec.zeroDepth} 層 ・ 擊碎 ${rec.kills}</span>
       </div>
       <div class="lb-score">${rec.score.toLocaleString()}</div>
     `;
@@ -267,11 +322,11 @@ function renderTacticsLogs(): void {
   if (!currentUser) {
     const box = document.createElement('div');
     box.className = 'empty-state';
-    box.innerHTML = '<p>登入 Google 帳號即可瀏覽你的 AI 戰術流派診斷歷史紀錄。</p>';
+    box.innerHTML = '<p>登入 Google 帳號即可查看你的 AI 流派戰術診斷歷史。</p>';
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'auth-btn';
-    btn.textContent = '使用 Google 登入查看紀錄';
+    btn.textContent = 'Google 登入查看紀錄';
     btn.addEventListener('click', handleManualSignIn);
     box.appendChild(btn);
     tacticsContent.appendChild(box);
@@ -280,7 +335,7 @@ function renderTacticsLogs(): void {
 
   if (tacticalLogs.length === 0) {
     tacticsContent.innerHTML =
-      '<div class="empty-state"><p>尚未產生戰術報告。完局結算時點擊「AI 戰術流派診斷」即可獲得專屬構築建議！</p></div>';
+      '<div class="empty-state"><p>完局結算時點擊「AI 戰術流派診斷」即可產生專屬構築報告！</p></div>';
     return;
   }
 
@@ -291,7 +346,7 @@ function renderTacticsLogs(): void {
     box.innerHTML = `
       <div class="ai-report-head">
         <strong>${escapeHtml(log.buildTitle)}</strong>
-        <span class="ai-badge">${av.name}・W${log.wave}・${log.score}分</span>
+        <span class="ai-badge">${av.name}・R${log.wave}・${log.score}分</span>
       </div>
       <p class="ai-report-body">${escapeHtml(log.advice)}</p>
       <div class="ai-report-goal">下局目標：${escapeHtml(log.nextChipGoal)}</div>
@@ -300,29 +355,37 @@ function renderTacticsLogs(): void {
   }
 }
 
-function escapeHtml(str: string): string {
-  return str
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
-
 function renderHud(hud: HudSnapshot): void {
   hudTimer.textContent = hud.timeRemaining.toFixed(1);
   hudTimerCard.classList.toggle('frozen', hud.timeStopActive);
-  hudTimerCard.classList.toggle('danger', !hud.timeStopActive && hud.timeRemaining <= 8.0);
-  hudTimerLabel.textContent = hud.timeStopActive ? 'TIME FROZEN' : '剩餘時間';
+  hudTimerCard.classList.toggle('safe', !hud.timeStopActive && hud.timeSafePaused);
+  hudTimerCard.classList.toggle(
+    'danger',
+    !hud.timeStopActive && !hud.timeSafePaused && hud.timeRemaining <= 8.0
+  );
+  hudTimerLabel.textContent = hud.timeStopActive
+    ? 'TIME FROZEN'
+    : hud.timeSafePaused
+      ? 'SAFE ZONE'
+      : '剩餘時間';
 
-  hudWave.textContent =
-    hud.zeroDepth > 0 ? `ZERO ${hud.zeroDepth} 層・W${hud.wave}` : `WAVE ${hud.wave}`;
-  hudWave.classList.toggle('zero-dim', hud.zeroDepth > 0);
+  hudRoom.textContent =
+    hud.zeroDepth > 0
+      ? `ZERO ${hud.zeroDepth} 層・R${hud.roomNumber}`
+      : `R${hud.roomNumber}・${hud.roomTitle}`;
+  hudRoom.classList.toggle('zero-dim', hud.zeroDepth > 0 || hud.roomType === 'boss');
 
+  hudEnemies.textContent =
+    hud.enemiesRemaining > 0 ? `剩餘敵人 ${hud.enemiesRemaining}` : '傳送門已開啟';
   hudGold.textContent = `◆ ${hud.gold}`;
-  hudKills.textContent = `✕ ${hud.kills}`;
 
-  // HP + Shield pips
+  // Equipped weapon pill
+  const wSpec = WEAPONS[hud.equippedWeapon.weaponId];
+  hudWeaponPill.textContent = `${wSpec.icon} ${hud.equippedWeapon.name}`;
+  hudWeaponPill.style.borderColor = hud.equippedWeapon.rarityColorHex;
+  hudWeaponPill.style.color = hud.equippedWeapon.rarityColorHex;
+
+  // HP + Shield
   hudHpRow.innerHTML = '';
   for (let i = 0; i < hud.maxHp; i += 1) {
     const pip = document.createElement('span');
@@ -340,26 +403,127 @@ function renderHud(hud: HudSnapshot): void {
   hudXpFill.style.width = `${xpPct}%`;
   hudXpText.textContent = `LV.${hud.level} ・ ${hud.score.toLocaleString()} PTS`;
 
+  // Boss HP Bar
+  if (hud.bossName) {
+    bossHpName.textContent = hud.bossName;
+    bossHpFill.style.width = `${Math.round(hud.bossHpRatio * 100)}%`;
+    bossHpWrap.classList.remove('hidden');
+  } else {
+    bossHpWrap.classList.add('hidden');
+  }
+
+  // Skill 1 & Skill 2 cooldowns
+  const s1Cooling = hud.skill1CdSec > 0.05;
+  btnSkill1.classList.toggle('cooling', s1Cooling);
+  skill1CdEl.classList.toggle('hidden', !s1Cooling);
+  if (s1Cooling) skill1CdEl.textContent = hud.skill1CdSec.toFixed(1);
+
+  const s2Cooling = hud.skill2CdSec > 0.05;
+  btnSkill2.classList.toggle('cooling', s2Cooling);
+  skill2CdEl.classList.toggle('hidden', !s2Cooling);
+  if (s2Cooling) skill2CdEl.textContent = hud.skill2CdSec.toFixed(1);
+
+  // Dash cooldown
+  btnDash.classList.toggle('cooling', hud.dashCdRatio > 0);
+  dashCdText.textContent = hud.dashCdRatio > 0 ? `${Math.ceil(hud.dashCdRatio * 10) / 10}s` : 'READY';
+
   // Time Stop ring
   const pct = Math.max(0, Math.min(100, Math.round(hud.timeStopGauge)));
-  const offset = RING_CIRCUMFERENCE * (1 - pct / 100);
   timeStopRing.style.strokeDasharray = String(RING_CIRCUMFERENCE);
-  timeStopRing.style.strokeDashoffset = String(offset);
+  timeStopRing.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - pct / 100));
   timeStopPct.textContent = `${pct}%`;
   timeStopLabel.textContent = hud.timeStopActive ? '解除' : '時停';
   btnTimeStop.classList.toggle('active', hud.timeStopActive);
 
-  // Dash cooldown
-  btnDash.classList.toggle('cooling', hud.dashCooldownRatio > 0);
-  dashCdText.textContent = hud.dashCooldownRatio > 0 ? `${Math.ceil(hud.dashCooldownRatio * 10) / 10}s` : 'READY';
-
-  // Center banner
+  // Banner
   if (hud.bannerText) {
     hudBanner.textContent = hud.bannerText;
     hudBanner.classList.remove('hidden');
   } else {
     hudBanner.classList.add('hidden');
   }
+
+  // Nearby portal quick-enter button
+  if (hud.nearbyPortal) {
+    btnEnterPortal.textContent = `進入傳送門：${hud.nearbyPortal.icon} ${hud.nearbyPortal.title}`;
+    portalPromptWrap.classList.remove('hidden');
+  } else {
+    portalPromptWrap.classList.add('hidden');
+  }
+}
+
+function showWeaponLootPrompt(
+  dropped: WeaponInstance,
+  current: WeaponInstance,
+  salvageGold: number
+): void {
+  const dropSpec = WEAPONS[dropped.weaponId];
+  const curSpec = WEAPONS[current.weaponId];
+  const delta = dropped.powerRating - current.powerRating;
+  const deltaHtml =
+    delta >= 0
+      ? `<span class="loot-power-delta up">戰力 +${delta} ▲</span>`
+      : `<span class="loot-power-delta down">戰力 ${delta} ▼</span>`;
+
+  lootTitle.textContent = `${dropSpec.icon} ${dropped.name}`;
+  lootTitle.style.color = dropped.rarityColorHex;
+
+  const renderAffixes = (w: WeaponInstance) =>
+    w.affixes.length
+      ? w.affixes.map((a) => `<span class="chip-pill">${a.label}</span>`).join('')
+      : '<span class="chip-pill">無額外詞綴</span>';
+
+  lootCompareBody.innerHTML = `
+    <div class="loot-card-box" style="border-color:${dropped.rarityColorHex}">
+      <div class="loot-card-head">
+        <span style="color:${dropped.rarityColorHex}">新掉落：${dropped.name}</span>
+        ${deltaHtml}
+      </div>
+      <div class="modal-desc">${dropSpec.description}</div>
+      <div class="modal-desc">傷害 <strong>${dropped.damage}</strong> ・ 攻速 ${(1000 / dropped.attackCooldownMs).toFixed(1)}/秒</div>
+      <div class="loot-affix-list">${renderAffixes(dropped)}</div>
+    </div>
+    <div class="loot-card-box current">
+      <div class="loot-card-head">
+        <span>目前裝備：${curSpec.icon} ${current.name}</span>
+        <span>戰力 ${current.powerRating}</span>
+      </div>
+      <div class="modal-desc">傷害 ${current.damage} ・ 攻速 ${(1000 / current.attackCooldownMs).toFixed(1)}/秒</div>
+      <div class="loot-affix-list">${renderAffixes(current)}</div>
+    </div>
+  `;
+
+  btnSalvageLoot.textContent = `分解換金幣 (+◆ ${salvageGold})`;
+  lootModal.classList.remove('hidden');
+}
+
+function showShopModal(items: ShopItem[], gold: number, rerollCost: number): void {
+  shopGoldPill.textContent = `◆ ${gold}`;
+  btnRerollShop.textContent = `重洗商店 (◆ ${rerollCost})`;
+  btnRerollShop.disabled = gold < rerollCost;
+
+  shopItemsGrid.innerHTML = '';
+  for (const item of items) {
+    const card = document.createElement('div');
+    card.className = 'shop-item-card';
+    card.innerHTML = `
+      <div class="upgrade-head">
+        <span class="upgrade-title">${escapeHtml(item.title)}</span>
+      </div>
+      <p class="upgrade-desc">${escapeHtml(item.description)}</p>
+    `;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'upgrade-buy-btn';
+    btn.disabled = item.sold || gold < item.cost;
+    btn.textContent = item.sold ? '已售出' : `購買 (◆ ${item.cost})`;
+    btn.addEventListener('click', () => {
+      engine.buyShopItem(item.id);
+    });
+    card.appendChild(btn);
+    shopItemsGrid.appendChild(card);
+  }
+  shopModal.classList.remove('hidden');
 }
 
 function showChipChoices(choices: TechChipSpec[], rerollCost: number, currentGold: number): void {
@@ -381,7 +545,7 @@ function showChipChoices(choices: TechChipSpec[], rerollCost: number, currentGol
     `;
     card.addEventListener('click', () => {
       chipModal.classList.add('hidden');
-      game.applyChip(chip.id);
+      engine.applyChipChoice(chip.id);
     });
     chipOptionsEl.appendChild(card);
   }
@@ -393,6 +557,8 @@ function showRunOverModal(summary: RunSummary): void {
   lastRunSaved = false;
 
   hudEl.classList.add('hidden');
+  lootModal.classList.add('hidden');
+  shopModal.classList.add('hidden');
   chipModal.classList.add('hidden');
   pauseModal.classList.add('hidden');
   goAiPanel.classList.add('hidden');
@@ -401,21 +567,21 @@ function showRunOverModal(summary: RunSummary): void {
 
   goKicker.textContent =
     summary.reason === 'time_up'
-      ? 'TIME DEPLETED・零秒歸零'
+      ? 'TIME DEPLETED・傳回地下堡壘'
       : summary.reason === 'defeated'
         ? 'UNIT DISABLED・機體損毀'
-        : 'RUN CONCLUDED・提前結算';
+        : 'RUN CONCLUDED・提早返回堡壘';
   goTitle.textContent =
     summary.zeroDepth > 0
-      ? `ZERO 次元第 ${summary.zeroDepth} 層結算`
-      : `第 ${summary.wave} 波行動結算`;
+      ? `ZERO 次元第 ${summary.zeroDepth} 層・Room ${summary.wave} 結算`
+      : `Room ${summary.wave} 行動結算`;
 
   const av = getAvatarById(summary.avatarId);
   goStatsGrid.innerHTML = `
     <div class="go-stat-box"><span>最終積分</span><strong style="color:var(--cyan)">${summary.score.toLocaleString()}</strong></div>
     <div class="go-stat-box"><span>獲得金幣</span><strong style="color:var(--gold)">◆ ${summary.goldEarned}</strong></div>
-    <div class="go-stat-box"><span>使用化身 / 波次</span><strong>${av.name}・W${summary.wave}</strong></div>
-    <div class="go-stat-box"><span>擊殺 / 時空復活</span><strong>${summary.kills} 殺 / ${summary.timeRevivesUsed} 次</strong></div>
+    <div class="go-stat-box"><span>化身 / 最終武器</span><strong>${av.name}・${escapeHtml(summary.finalWeaponName || '')}</strong></div>
+    <div class="go-stat-box"><span>擊碎 / 時空復活</span><strong>${summary.kills} 敵 / ${summary.timeRevivesUsed} 次</strong></div>
   `;
 
   goChipsRow.innerHTML = '';
@@ -423,9 +589,7 @@ function showRunOverModal(summary: RunSummary): void {
     goChipsRow.innerHTML = '<span class="chip-pill">尚未裝備技術晶片</span>';
   } else {
     const counts = new Map<string, number>();
-    for (const id of summary.chips) {
-      counts.set(id, (counts.get(id) || 0) + 1);
-    }
+    for (const id of summary.chips) counts.set(id, (counts.get(id) || 0) + 1);
     counts.forEach((cnt, id) => {
       const spec = getChipById(id);
       const pill = document.createElement('span');
@@ -441,7 +605,6 @@ function showRunOverModal(summary: RunSummary): void {
     : `登入 Google 存檔並領取 ◆ ${summary.goldEarned}`;
   btnAiAdvice.disabled = false;
   btnAiAdvice.textContent = 'AI 戰術流派診斷';
-
   gameOverModal.classList.remove('hidden');
 }
 
@@ -470,14 +633,93 @@ async function handleManualSignIn(): Promise<void> {
   }
 }
 
-// Initialize Phaser Game
-const game: GameController = createZeroSecondGame(gameRoot, {
+// Initialize Three.js 2.5D Voxel Dungeon Engine
+const engine = new ZeroSecond3DEngine(gameRoot, {
   onHudUpdate: renderHud,
   onLevelUpChoices: showChipChoices,
+  onWeaponLootPrompt: showWeaponLootPrompt,
+  onShopOpen: showShopModal,
   onRunOver: showRunOverModal,
 });
 
-// Wire Auth State & Scoped Firestore Listeners (NEVER fires unauthenticated Firestore queries)
+// Dedicated Left-Thumb Virtual Joystick (Multi-Touch Safe for Portrait Two-Thumb!)
+let activeJoyPointerId: number | null = null;
+let joyCenterX = 0;
+let joyCenterY = 0;
+const JOY_MAX_DIST = 44;
+
+function updateJoystickFromPointer(clientX: number, clientY: number): void {
+  const dx = clientX - joyCenterX;
+  const dy = clientY - joyCenterY;
+  const dist = Math.hypot(dx, dy);
+  if (dist > 3) {
+    const clamped = Math.min(dist, JOY_MAX_DIST);
+    const nx = dx / dist;
+    const ny = dy / dist;
+    joyKnob.style.transform = `translate(${nx * clamped}px, ${ny * clamped}px)`;
+    engine.setJoystickVector(nx * (clamped / JOY_MAX_DIST), ny * (clamped / JOY_MAX_DIST));
+  } else {
+    joyKnob.style.transform = 'translate(0px, 0px)';
+    engine.setJoystickVector(0, 0);
+  }
+}
+
+joystickZone.addEventListener('pointerdown', (e) => {
+  if (activeJoyPointerId !== null) return;
+  e.preventDefault();
+  activeJoyPointerId = e.pointerId;
+  joystickZone.setPointerCapture(e.pointerId);
+  const rect = joyRing.getBoundingClientRect();
+  joyCenterX = rect.left + rect.width / 2;
+  joyCenterY = rect.top + rect.height / 2;
+  updateJoystickFromPointer(e.clientX, e.clientY);
+});
+
+joystickZone.addEventListener('pointermove', (e) => {
+  if (e.pointerId !== activeJoyPointerId) return;
+  e.preventDefault();
+  updateJoystickFromPointer(e.clientX, e.clientY);
+});
+
+const resetJoy = (e: PointerEvent) => {
+  if (e.pointerId !== activeJoyPointerId) return;
+  activeJoyPointerId = null;
+  joyKnob.style.transform = 'translate(0px, 0px)';
+  engine.setJoystickVector(0, 0);
+};
+joystickZone.addEventListener('pointerup', resetJoy);
+joystickZone.addEventListener('pointercancel', resetJoy);
+
+// Right-Thumb Action Buttons (Multi-Touch Safe!)
+btnTimeStop.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  engine.toggleTimeStop();
+});
+
+btnDash.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  engine.triggerDash();
+});
+
+btnSkill1.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  engine.triggerSkill1();
+});
+
+btnSkill2.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  engine.triggerSkill2();
+});
+
+btnEnterPortal.addEventListener('click', () => {
+  engine.enterNearbyPortal();
+});
+
+// Auth & Scoped Firestore Subscriptions
 watchAuthState((user) => {
   unsubProfile?.();
   unsubLeaderboard?.();
@@ -513,6 +755,7 @@ watchAuthState((user) => {
       selectedAvatar = profile.selectedAvatar;
       renderProfileStrip();
       renderAvatars();
+      syncSkillButtonLabels();
       renderUpgrades();
     },
     (err) => {
@@ -526,9 +769,7 @@ watchAuthState((user) => {
       leaderboardRecords = records;
       renderLeaderboard();
     },
-    (err) => {
-      console.error(err);
-    }
+    (err) => console.error(err)
   );
 
   unsubTactics = subscribeTacticalLogs(
@@ -537,9 +778,7 @@ watchAuthState((user) => {
       tacticalLogs = logs;
       renderTacticsLogs();
     },
-    (err) => {
-      console.error(err);
-    }
+    (err) => console.error(err)
   );
 });
 
@@ -554,7 +793,7 @@ document.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((btn) => {
   });
 });
 
-// Event Listeners
+// UI Button Events
 btnSignIn.addEventListener('click', handleManualSignIn);
 btnSignOut.addEventListener('click', async () => {
   await signOutUser();
@@ -562,22 +801,11 @@ btnSignOut.addEventListener('click', async () => {
 
 btnStartGame.addEventListener('click', () => {
   soundEngine.init();
+  syncSkillButtonLabels();
   hangarOverlay.classList.add('hidden');
   gameOverModal.classList.add('hidden');
   hudEl.classList.remove('hidden');
-  game.startRun(selectedAvatar, currentProfile);
-});
-
-btnTimeStop.addEventListener('pointerdown', (e) => {
-  e.preventDefault();
-  e.stopPropagation();
-  game.toggleTimeStop();
-});
-
-btnDash.addEventListener('pointerdown', (e) => {
-  e.preventDefault();
-  e.stopPropagation();
-  game.triggerDash();
+  engine.startNewRun(selectedAvatar, currentProfile);
 });
 
 btnMute.addEventListener('click', () => {
@@ -586,22 +814,41 @@ btnMute.addEventListener('click', () => {
 });
 
 btnPause.addEventListener('click', () => {
-  game.setPaused(true);
+  engine.setPaused(true);
   pauseModal.classList.remove('hidden');
 });
 
 btnResume.addEventListener('click', () => {
   pauseModal.classList.add('hidden');
-  game.setPaused(false);
+  engine.setPaused(false);
 });
 
 btnAbortRun.addEventListener('click', () => {
   pauseModal.classList.add('hidden');
-  game.abortRun();
+  engine.abortRun();
+});
+
+btnEquipLoot.addEventListener('click', () => {
+  lootModal.classList.add('hidden');
+  engine.equipPendingWeapon();
+});
+
+btnSalvageLoot.addEventListener('click', () => {
+  lootModal.classList.add('hidden');
+  engine.salvagePendingWeapon();
+});
+
+btnRerollShop.addEventListener('click', () => {
+  engine.rerollShop();
+});
+
+btnLeaveShop.addEventListener('click', () => {
+  shopModal.classList.add('hidden');
+  engine.closeShopAndContinue();
 });
 
 btnRerollChips.addEventListener('click', () => {
-  game.rerollChips();
+  engine.rerollChipChoices();
 });
 
 btnSaveRun.addEventListener('click', async () => {
@@ -654,7 +901,8 @@ btnAiAdvice.addEventListener('click', async () => {
 btnPlayAgain.addEventListener('click', () => {
   gameOverModal.classList.add('hidden');
   hudEl.classList.remove('hidden');
-  game.startRun(selectedAvatar, currentProfile);
+  syncSkillButtonLabels();
+  engine.startNewRun(selectedAvatar, currentProfile);
 });
 
 btnBackHangar.addEventListener('click', () => {
@@ -667,9 +915,10 @@ btnBackHangar.addEventListener('click', () => {
   renderTacticsLogs();
 });
 
-// Initial UI Render
+// Initial Render
 renderProfileStrip();
 renderAvatars();
+syncSkillButtonLabels();
 renderUpgrades();
 renderLeaderboard();
 renderTacticsLogs();

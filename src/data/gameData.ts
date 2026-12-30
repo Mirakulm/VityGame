@@ -1,5 +1,25 @@
 export type AvatarId = 'chrono' | 'sakura' | 'gilded';
 
+export type WeaponId =
+  | 'chrono_twinblade'
+  | 'sakura_katana'
+  | 'gilded_pistols'
+  | 'breaker_greatsword'
+  | 'quantum_railgun'
+  | 'frost_drones';
+
+export type LootRarity = 'common' | 'rare' | 'epic' | 'legendary';
+export type RoomType = 'combat' | 'weapon' | 'chip' | 'elite' | 'shop' | 'boss';
+
+export interface SkillSpec {
+  id: string;
+  name: string;
+  shortName: string;
+  icon: string;
+  cooldownSec: number;
+  description: string;
+}
+
 export interface AvatarSpec {
   id: AvatarId;
   name: string;
@@ -7,14 +27,195 @@ export interface AvatarSpec {
   role: string;
   accentHex: string;
   accentColor: number;
+  starterWeapon: WeaponId;
   description: string;
   timeStopPassive: string;
   baseHp: number;
   moveSpeed: number;
-  fireRateMs: number;
-  baseDamage: number;
   stopDrainPerSec: number;
-  attackStyle: 'bolts' | 'slash' | 'dual';
+  skill1: SkillSpec;
+  skill2: SkillSpec;
+}
+
+export interface WeaponBaseSpec {
+  id: WeaponId;
+  name: string;
+  category: 'melee' | 'ranged' | 'drone';
+  icon: string;
+  baseDamage: number;
+  attackCooldownMs: number;
+  range: number;
+  arcRad: number;
+  color: number;
+  description: string;
+}
+
+export interface WeaponAffix {
+  label: string;
+  damagePct?: number;
+  critPct?: number;
+  attackSpeedPct?: number;
+  bleedBonus?: number;
+  timeStopBonusPct?: number;
+  goldBonusPct?: number;
+  timeDropPct?: number;
+}
+
+export interface WeaponInstance {
+  uid: string;
+  weaponId: WeaponId;
+  name: string;
+  rarity: LootRarity;
+  rarityLabel: string;
+  rarityColorHex: string;
+  rarityColorNum: number;
+  powerRating: number;
+  damage: number;
+  attackCooldownMs: number;
+  affixes: WeaponAffix[];
+}
+
+export const RARITY_META: Record<
+  LootRarity,
+  { label: string; hex: string; num: number; dmgMult: number; affixCount: number }
+> = {
+  common: { label: '一般', hex: '#94a3b8', num: 0x94a3b8, dmgMult: 1.0, affixCount: 0 },
+  rare: { label: '稀有', hex: '#38bdf8', num: 0x38bdf8, dmgMult: 1.24, affixCount: 1 },
+  epic: { label: '史詩', hex: '#c084fc', num: 0xc084fc, dmgMult: 1.52, affixCount: 2 },
+  legendary: { label: '傳說', hex: '#f59e0b', num: 0xf59e0b, dmgMult: 1.9, affixCount: 3 },
+};
+
+export const WEAPONS: Record<WeaponId, WeaponBaseSpec> = {
+  chrono_twinblade: {
+    id: 'chrono_twinblade',
+    name: '時空雙刃',
+    category: 'melee',
+    icon: '⚔️',
+    baseDamage: 30,
+    attackCooldownMs: 310,
+    range: 3.7,
+    arcRad: 2.1,
+    color: 0x22d3ee,
+    description: '高速雙刀連斬並釋放短距時空斬波，攻守最均衡。',
+  },
+  sakura_katana: {
+    id: 'sakura_katana',
+    name: '緋櫻太刀',
+    category: 'melee',
+    icon: '🌸',
+    baseDamage: 38,
+    attackCooldownMs: 350,
+    range: 4.4,
+    arcRad: 2.85,
+    color: 0xfb7185,
+    description: '超大扇形居合橫掃，每一擊附加流血疊層，時停爆發極高。',
+  },
+  gilded_pistols: {
+    id: 'gilded_pistols',
+    name: '鎏金雙槍',
+    category: 'ranged',
+    icon: '🔫',
+    baseDamage: 22,
+    attackCooldownMs: 210,
+    range: 9.2,
+    arcRad: 0.4,
+    color: 0xf59e0b,
+    description: '高速雙槍連發，時停中子彈懸停蓄力並於解除瞬間齊射爆裂。',
+  },
+  breaker_greatsword: {
+    id: 'breaker_greatsword',
+    name: '破界重劍',
+    category: 'melee',
+    icon: '🗡️',
+    baseDamage: 58,
+    attackCooldownMs: 520,
+    range: 4.8,
+    arcRad: 2.5,
+    color: 0xf97316,
+    description: '重型立體劈斬，附帶強力擊退與超長打擊頓幀，專破重甲機甲。',
+  },
+  quantum_railgun: {
+    id: 'quantum_railgun',
+    name: '量子磁軌砲',
+    category: 'ranged',
+    icon: '⚡',
+    baseDamage: 46,
+    attackCooldownMs: 460,
+    range: 12.5,
+    arcRad: 0.2,
+    color: 0x38bdf8,
+    description: '發射貫穿整排機甲的瞬發高能雷射光束，直線清房神兵。',
+  },
+  frost_drones: {
+    id: 'frost_drones',
+    name: '霜月浮游機',
+    category: 'drone',
+    icon: '🛸',
+    baseDamage: 24,
+    attackCooldownMs: 260,
+    range: 8.6,
+    arcRad: 6.28,
+    color: 0x818cf8,
+    description: '3 台環繞機體的體素浮游無人機同步鎖敵齊射，走位極度自由。',
+  },
+};
+
+const AFFIX_POOL: WeaponAffix[] = [
+  { label: '攻擊力 +16%', damagePct: 0.16 },
+  { label: '暴擊率 +14%', critPct: 0.14 },
+  { label: '攻擊速度 +18%', attackSpeedPct: 0.18 },
+  { label: '流血疊層 +2', bleedBonus: 2 },
+  { label: '時停爆發 +28%', timeStopBonusPct: 0.28 },
+  { label: '賞金掉落 +30%', goldBonusPct: 0.3 },
+  { label: '時間碎片 +25%', timeDropPct: 0.25 },
+];
+
+export function rollWeaponLoot(
+  preferredId: WeaponId | null,
+  roomNumber: number,
+  zeroDepth: number,
+  guaranteedMinRarity?: LootRarity
+): WeaponInstance {
+  const allIds = Object.keys(WEAPONS) as WeaponId[];
+  const weaponId = preferredId || allIds[Math.floor(Math.random() * allIds.length)];
+  const base = WEAPONS[weaponId];
+
+  const order: LootRarity[] = ['common', 'rare', 'epic', 'legendary'];
+  const minIdx = guaranteedMinRarity ? order.indexOf(guaranteedMinRarity) : 0;
+  const luck = roomNumber * 0.045 + zeroDepth * 0.15;
+  const r = Math.random();
+  let rarityIdx = 0;
+  if (r < 0.08 + luck * 0.45) rarityIdx = 3;
+  else if (r < 0.28 + luck * 0.7) rarityIdx = 2;
+  else if (r < 0.65 + luck * 0.5) rarityIdx = 1;
+  rarityIdx = Math.max(minIdx, Math.min(3, rarityIdx));
+
+  const rarity = order[rarityIdx];
+  const rMeta = RARITY_META[rarity];
+  const floorScale = 1 + (roomNumber - 1) * 0.09 + zeroDepth * 0.25;
+
+  const shuffledAffixes = [...AFFIX_POOL].sort(() => Math.random() - 0.5);
+  const affixes = shuffledAffixes.slice(0, rMeta.affixCount);
+  const dmgAffixBonus = affixes.reduce((s, a) => s + (a.damagePct || 0), 0);
+  const spdAffixBonus = affixes.reduce((s, a) => s + (a.attackSpeedPct || 0), 0);
+
+  const damage = Math.round(base.baseDamage * rMeta.dmgMult * floorScale * (1 + dmgAffixBonus));
+  const attackCooldownMs = Math.max(115, Math.round(base.attackCooldownMs / (1 + spdAffixBonus)));
+  const powerRating = Math.round((damage * (1000 / attackCooldownMs)) * (1 + rarityIdx * 0.22));
+
+  return {
+    uid: `wpn_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    weaponId,
+    name: `${rMeta.label}・${base.name}`,
+    rarity,
+    rarityLabel: rMeta.label,
+    rarityColorHex: rMeta.hex,
+    rarityColorNum: rMeta.num,
+    powerRating,
+    damage,
+    attackCooldownMs,
+    affixes,
+  };
 }
 
 export const AVATARS: AvatarSpec[] = [
@@ -22,51 +223,153 @@ export const AVATARS: AvatarSpec[] = [
     id: 'chrono',
     name: '時空行者',
     englishName: 'Chrono Walker',
-    role: '控場 / 時停震波',
+    role: '控場 / 裂空閃斬',
     accentHex: '#22d3ee',
     accentColor: 0x22d3ee,
-    description: '發射高速時空飛刃，攻防均衡且最適合新手掌握時停節奏。',
-    timeStopPassive: '時停耗能 -28%，解除時停瞬間引爆大範圍時空震波。',
+    starterWeapon: 'chrono_twinblade',
+    description: '揮舞時空雙刃穿梭戰場，攻守均衡，擅長以時停控場並引爆範圍重力場。',
+    timeStopPassive: '時停耗能 -26%，解除時停引爆廣域「時空崩解」清場。',
     baseHp: 5,
-    moveSpeed: 265,
-    fireRateMs: 280,
-    baseDamage: 24,
-    stopDrainPerSec: 18,
-    attackStyle: 'bolts',
+    moveSpeed: 7.4,
+    stopDrainPerSec: 17,
+    skill1: {
+      id: 'chrono_blink',
+      name: '裂空閃斬',
+      shortName: '閃斬',
+      icon: '⚡',
+      cooldownSec: 3.6,
+      description: '瞬間突進並撕裂路徑上所有機甲，疊加 2 層時空印記。',
+    },
+    skill2: {
+      id: 'chrono_domain',
+      name: '重力塌縮',
+      shortName: '塌縮',
+      icon: '🌀',
+      cooldownSec: 7.2,
+      description: '引爆大範圍時空重力場，牽引敵群並清除周圍紅區威脅。',
+    },
   },
   {
     id: 'sakura',
     name: '緋櫻劍豪',
     englishName: 'Sakura Blademaster',
-    role: '近戰 / 出血連斬',
+    role: '居合 / 流血瞬殺',
     accentHex: '#fb7185',
     accentColor: 0xfb7185,
-    description: '施展廣角緋櫻居合斬，命中附帶可疊層的流血傷害，閃避冷卻極短。',
-    timeStopPassive: '時停中斬速加倍並快速疊加流血，解除時停瞬間引爆全層流血！',
+    starterWeapon: 'sakura_katana',
+    description: '手持緋櫻太刀施展大範圍拔刀斬，高機動高爆發，專精流血處決流派。',
+    timeStopPassive: '時停中攻速與暴擊飆升，解除瞬間一次引爆全場流血層數！',
     baseHp: 6,
-    moveSpeed: 285,
-    fireRateMs: 310,
-    baseDamage: 32,
-    stopDrainPerSec: 24,
-    attackStyle: 'slash',
+    moveSpeed: 8.0,
+    stopDrainPerSec: 22,
+    skill1: {
+      id: 'sakura_iaido',
+      name: '緋櫻居合',
+      shortName: '居合',
+      icon: '🌸',
+      cooldownSec: 3.0,
+      description: '拔刀極速穿刺斬擊，對沿途敵人造成高額暴擊並附加 4 層流血。',
+    },
+    skill2: {
+      id: 'sakura_tempest',
+      name: '千櫻亂舞',
+      shortName: '亂舞',
+      icon: '⚔️',
+      cooldownSec: 6.8,
+      description: '360° 連續多段櫻花劍風暴，瞬間橫掃整間地牢的近身敵群！',
+    },
   },
   {
     id: 'gilded',
     name: '鎏金槍手',
     englishName: 'Gilded Gunslinger',
-    role: '彈幕 / 刷金暴富',
+    role: '懸停彈幕 / 軌道砲擊',
     accentHex: '#f59e0b',
     accentColor: 0xf59e0b,
-    description: '雙持鎏金左輪極速連射，擊殺額外獲得 +40% 金幣，重洗晶片更輕鬆。',
-    timeStopPassive: '時停中所有子彈懸停蓄力，解除時停瞬間全數雙倍彈速齊射！',
+    starterWeapon: 'gilded_pistols',
+    description: '雙持鎏金左輪與軌道砲支援，擊殺額外 +35% 金幣，商店刷裝最爽快。',
+    timeStopPassive: '時停中發射的子彈全數懸停半空，解除瞬間雙倍速齊射清房！',
     baseHp: 4,
-    moveSpeed: 270,
-    fireRateMs: 185,
-    baseDamage: 17,
-    stopDrainPerSec: 24,
-    attackStyle: 'dual',
+    moveSpeed: 7.5,
+    stopDrainPerSec: 22,
+    skill1: {
+      id: 'gilded_fanfire',
+      name: '鎏金扇射',
+      shortName: '扇射',
+      icon: '🔥',
+      cooldownSec: 3.2,
+      description: '一次傾瀉 7 發貫穿金彈（時停期間將化作懸停彈牆蓄力爆發）。',
+    },
+    skill2: {
+      id: 'gilded_orbital',
+      name: '軌道賞金砲',
+      shortName: '軌道砲',
+      icon: '☄️',
+      cooldownSec: 7.4,
+      description: '召喚 5 道天降黃金雷射柱精準轟炸敵群，擊殺噴發雙倍金幣！',
+    },
   },
 ];
+
+export interface RoomMeta {
+  type: RoomType;
+  title: string;
+  subtitle: string;
+  icon: string;
+  colorHex: string;
+  colorNum: number;
+}
+
+export const ROOM_META: Record<RoomType, RoomMeta> = {
+  combat: {
+    type: 'combat',
+    title: '廢墟前哨房',
+    subtitle: '殲滅機甲並奪取時間碎片',
+    icon: '⚔️',
+    colorHex: '#38bdf8',
+    colorNum: 0x38bdf8,
+  },
+  weapon: {
+    type: 'weapon',
+    title: '軍械武器庫',
+    subtitle: '通關必掉高階 3D 實體武器',
+    icon: '🗡️',
+    colorHex: '#f59e0b',
+    colorNum: 0xf59e0b,
+  },
+  chip: {
+    type: 'chip',
+    title: '晶片實驗室',
+    subtitle: '通關免費選擇 3 選 1 技術晶片',
+    icon: '⚡',
+    colorHex: '#22d3ee',
+    colorNum: 0x22d3ee,
+  },
+  elite: {
+    type: 'elite',
+    title: '菁英時空室',
+    subtitle: '高難度重甲機甲・豐厚時間獎勵',
+    icon: '⏳',
+    colorHex: '#c084fc',
+    colorNum: 0xc084fc,
+  },
+  shop: {
+    type: 'shop',
+    title: '艾昂補給站',
+    subtitle: '倒數暫停・購買傳說武器與強化',
+    icon: '🛒',
+    colorHex: '#34d399',
+    colorNum: 0x34d399,
+  },
+  boss: {
+    type: 'boss',
+    title: 'BOSS 審判間',
+    subtitle: '擊破次元守門者・晉升 ZERO 次元',
+    icon: '💀',
+    colorHex: '#fb7185',
+    colorNum: 0xfb7185,
+  },
+};
 
 export type ChipRarity = 'common' | 'rare' | 'epic';
 
@@ -82,19 +385,19 @@ export interface TechChipSpec {
 export const TECH_CHIPS: TechChipSpec[] = [
   {
     id: 'multi_shot',
-    name: '多重彈道模組',
+    name: '多重斬擊模組',
     icon: '✦',
     rarity: 'epic',
     rarityLabel: '史詩',
-    description: '每次攻擊額外增加 +1 道投射物或劍氣。',
+    description: '普攻額外追加刀氣波或額外彈道，清房效率大幅躍升。',
   },
   {
     id: 'ricochet_shot',
-    name: '彈射稜鏡',
+    name: '連鎖躍遷稜鏡',
     icon: '⤿',
     rarity: 'rare',
     rarityLabel: '稀有',
-    description: '攻擊命中敵人後可自動彈射至附近目標（可疊加彈射次數）。',
+    description: '攻擊與技能命中後引發連鎖電弧跳躍至鄰近機甲。',
   },
   {
     id: 'crimson_bleed',
@@ -102,7 +405,7 @@ export const TECH_CHIPS: TechChipSpec[] = [
     icon: '🩸',
     rarity: 'rare',
     rarityLabel: '稀有',
-    description: '所有攻擊附帶流血層數，解除時停時造成額外流血爆發。',
+    description: '所有攻擊附帶流血疊層，解除時停瞬間引爆高額流血處決傷害。',
   },
   {
     id: 'stop_duration',
@@ -110,7 +413,7 @@ export const TECH_CHIPS: TechChipSpec[] = [
     icon: '⏳',
     rarity: 'epic',
     rarityLabel: '史詩',
-    description: '時停能量消耗降低 22%，讓你更從容穿越彈幕。',
+    description: '時停能量消耗降低 24%，讓你有更充裕時間連放主動技能。',
   },
   {
     id: 'chrono_recharge',
@@ -118,7 +421,7 @@ export const TECH_CHIPS: TechChipSpec[] = [
     icon: '⚡',
     rarity: 'common',
     rarityLabel: '一般',
-    description: '每次擊殺敵人額外回復 +6% 時停能量。',
+    description: '每次擊碎敵人回復 +9% 時停能量，幾乎每間房都能開時停。',
   },
   {
     id: 'chrono_nova',
@@ -126,7 +429,7 @@ export const TECH_CHIPS: TechChipSpec[] = [
     icon: '💥',
     rarity: 'epic',
     rarityLabel: '史詩',
-    description: '解除時停時以自身為中心釋放震波，清除近身彈幕並造成高額傷害。',
+    description: '解除時停時引爆大範圍 3D 衝擊波，擊飛敵群並清空殘留攻擊。',
   },
   {
     id: 'time_vampire',
@@ -134,15 +437,15 @@ export const TECH_CHIPS: TechChipSpec[] = [
     icon: '⌛',
     rarity: 'rare',
     rarityLabel: '稀有',
-    description: '所有時間碎片提供的延時效果提升 +30%。',
+    description: '清房獎勵與敵人掉落的時間延長效果提升 +30%。',
   },
   {
     id: 'rapid_trigger',
-    name: '光速裝填迴路',
+    name: '光速冷卻迴路',
     icon: '⏩',
     rarity: 'common',
     rarityLabel: '一般',
-    description: '攻擊速度提升 +20%。',
+    description: '普攻速度 +18%，且主動技能 1 與 2 冷卻時間縮短 18%。',
   },
   {
     id: 'crit_overdrive',
@@ -150,7 +453,7 @@ export const TECH_CHIPS: TechChipSpec[] = [
     icon: '🎯',
     rarity: 'rare',
     rarityLabel: '稀有',
-    description: '暴擊率 +15%、暴擊傷害 +35%。',
+    description: '暴擊率 +16%、暴擊傷害 +40%，刀刀爆發紅字。',
   },
   {
     id: 'gold_power',
@@ -158,15 +461,15 @@ export const TECH_CHIPS: TechChipSpec[] = [
     icon: '◆',
     rarity: 'rare',
     rarityLabel: '稀有',
-    description: '金幣收益 +35%，且每持有 50 金幣提升 +6% 攻擊力。',
+    description: '金幣獲取 +35%，且每持有 50 金幣額外提升 +7% 全傷害。',
   },
   {
     id: 'magnet_field',
-    name: '重力磁場',
+    name: '重力吸收磁場',
     icon: '🧲',
     rarity: 'common',
     rarityLabel: '一般',
-    description: '大幅擴大時間碎片、經驗與金幣的自動吸取範圍。',
+    description: '全房自動高速吸附時間碎片、經驗核心與金幣。',
   },
   {
     id: 'aegis_shield',
@@ -174,7 +477,7 @@ export const TECH_CHIPS: TechChipSpec[] = [
     icon: '🛡',
     rarity: 'common',
     rarityLabel: '一般',
-    description: '立即獲得 2 層量子護盾並回復 1 點生命，抵擋致命彈幕。',
+    description: '立即獲得 2 層量子護盾並回復 2 點生命值。',
   },
 ];
 
@@ -197,8 +500,8 @@ export interface MetaUpgradeSpec {
 export const META_UPGRADES: MetaUpgradeSpec[] = [
   {
     key: 'maxTimeLevel',
-    title: '起始時鐘擴容',
-    description: '每級讓開局倒數增加 +2.0 秒，容錯與復活餘裕大幅提升。',
+    title: '時光機起始擴容',
+    description: '每級讓穿越回過去的初始倒數增加 +2.0 秒。',
     baseCost: 80,
     costStep: 70,
     maxLevel: 10,
@@ -206,17 +509,17 @@ export const META_UPGRADES: MetaUpgradeSpec[] = [
   },
   {
     key: 'damageLevel',
-    title: '核心武裝增幅',
-    description: '每級永久提升全化身基礎攻擊傷害 +12%。',
+    title: '堡壘武裝強化',
+    description: '每級永久提升所有武器與主動技能基礎傷害 +12%。',
     baseCost: 90,
     costStep: 80,
     maxLevel: 10,
-    formatBonus: (lv) => `傷害 +${lv * 12}%`,
+    formatBonus: (lv) => `全傷害 +${lv * 12}%`,
   },
   {
     key: 'stopGaugeLevel',
-    title: '時停電容強化',
-    description: '每級降低時停耗能 5% 並加快充能速度。',
+    title: '時停核心擴容',
+    description: '每級降低時停耗能 5% 並提升充能回復速率。',
     baseCost: 100,
     costStep: 85,
     maxLevel: 10,
@@ -225,7 +528,7 @@ export const META_UPGRADES: MetaUpgradeSpec[] = [
   {
     key: 'goldBoostLevel',
     title: '次元賞金倍率',
-    description: '每級提升局內外金幣獲取 +15%，更快重洗晶片與強化機體。',
+    description: '每級提升房間與商店金幣獲取 +15%，加速刷裝成型。',
     baseCost: 75,
     costStep: 65,
     maxLevel: 10,
@@ -252,16 +555,17 @@ export interface PlayerProfile {
 export interface RunSummary {
   avatarId: AvatarId;
   score: number;
-  wave: number;
+  wave: number; // Room number reached
   zeroDepth: number;
   kills: number;
   goldEarned: number;
   timeRevivesUsed: number;
   chips: string[];
+  finalWeaponName?: string;
   reason: 'time_up' | 'defeated' | 'aborted';
 }
 
-export interface RunRecord extends Omit<RunSummary, 'reason'> {
+export interface RunRecord extends Omit<RunSummary, 'reason' | 'finalWeaponName'> {
   id: string;
   ownerId: string;
   playerName: string;

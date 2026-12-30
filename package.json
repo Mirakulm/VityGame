@@ -1,9 +1,9 @@
 {
   "name": "vitygame-zero-second",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "VityGame: ZERO SECOND - Mobile-first Time-Stop Action Roguelike built with Phaser 3, TypeScript, Howler.js, Firebase, and official Google GenAI SDK",
+  "description": "VityGame: ZERO SECOND - Mobile Portrait 2.5D Voxel Time-Stop Action Roguelike built with Three.js, TypeScript, Howler.js, Firebase, and official Google GenAI SDK",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
@@ -19,10 +19,11 @@
     "@firebase/eslint-plugin-security-rules": "0.0.2",
     "@types/howler": "^2.2.12",
     "@types/node": "^22.10.2",
+    "@types/three": "^0.174.0",
     "eslint": "^9.0.0",
     "firebase": "^11.4.0",
     "howler": "^2.2.4",
-    "phaser": "^3.88.2",
+    "three": "^0.174.0",
     "typescript": "^5.7.3",
     "vite": "^6.1.0"
   }

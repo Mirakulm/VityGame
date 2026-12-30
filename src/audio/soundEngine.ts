@@ -1,12 +1,18 @@
 import { Howl, Howler } from 'howler';
 
-type SoundKey =
+export type SoundKey =
   | 'shoot'
   | 'slash'
+  | 'heavySlam'
+  | 'skill'
+  | 'shatter'
   | 'timeStop'
   | 'timeResume'
   | 'dash'
   | 'pickup'
+  | 'loot'
+  | 'portal'
+  | 'warn'
   | 'hit'
   | 'hurt'
   | 'revive'
@@ -29,8 +35,8 @@ function encodeWavDataUri(samples: Float32Array, sampleRate = 22050): string {
   writeStr(8, 'WAVE');
   writeStr(12, 'fmt ');
   view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true); // PCM
-  view.setUint16(22, 1, true); // mono
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
   view.setUint32(24, sampleRate, true);
   view.setUint32(28, sampleRate * 2, true);
   view.setUint16(32, 2, true);
@@ -63,7 +69,7 @@ function synthTone(
   for (let i = 0; i < len; i += 1) {
     const t = i / sampleRate;
     const p = i / len;
-    const env = Math.min(1, i / 120) * Math.pow(1 - p, 1.4);
+    const env = Math.min(1, i / 100) * Math.pow(1 - p, 1.35);
     samples[i] = fn(t, p) * env;
   }
   return encodeWavDataUri(samples, sampleRate);
@@ -83,80 +89,122 @@ class SoundEngine {
       shoot: {
         volume: 0.24,
         src: synthTone(0.085, (t, p) => {
-          const freq = 920 - 540 * p;
-          return Math.sin(2 * Math.PI * freq * t) * 0.7 + (Math.random() * 2 - 1) * 0.15 * (1 - p);
+          const freq = 940 - 580 * p;
+          return Math.sin(2 * Math.PI * freq * t) * 0.65 + (Math.random() * 2 - 1) * 0.18 * (1 - p);
         }),
       },
       slash: {
-        volume: 0.3,
+        volume: 0.34,
         src: synthTone(0.14, (t, p) => {
-          const freq = 1400 - 1100 * p;
-          return (Math.random() * 2 - 1) * 0.45 * (1 - p) + Math.sin(2 * Math.PI * freq * t) * 0.45;
+          const freq = 1550 - 1220 * p;
+          return (Math.random() * 2 - 1) * 0.42 * (1 - p) + Math.sin(2 * Math.PI * freq * t) * 0.5;
+        }),
+      },
+      heavySlam: {
+        volume: 0.48,
+        src: synthTone(0.28, (t, p) => {
+          const freq = 135 * Math.pow(0.32, p);
+          return Math.sin(2 * Math.PI * freq * t) * 0.8 + (Math.random() * 2 - 1) * 0.35 * (1 - p);
+        }),
+      },
+      skill: {
+        volume: 0.44,
+        src: synthTone(0.26, (t, p) => {
+          const f1 = 420 + 760 * p;
+          const f2 = 210 + 380 * p;
+          return Math.sin(2 * Math.PI * f1 * t) * 0.45 + Math.sin(2 * Math.PI * f2 * t) * 0.45;
+        }),
+      },
+      shatter: {
+        volume: 0.36,
+        src: synthTone(0.2, (t, p) => {
+          const crack = (Math.random() * 2 - 1) * 0.55 * (1 - p);
+          const ping = Math.sin(2 * Math.PI * (680 - 380 * p) * t) * 0.35;
+          return crack + ping;
         }),
       },
       timeStop: {
-        volume: 0.5,
-        src: synthTone(0.45, (t, p) => {
-          const freq = 340 * Math.pow(0.16, p);
-          const sub = Math.sin(2 * Math.PI * (90 - 50 * p) * t) * 0.65;
+        volume: 0.54,
+        src: synthTone(0.48, (t, p) => {
+          const freq = 380 * Math.pow(0.14, p);
+          const sub = Math.sin(2 * Math.PI * (96 - 58 * p) * t) * 0.72;
           const shimmer = Math.sin(2 * Math.PI * freq * t) * 0.4;
           return sub + shimmer;
         }),
       },
       timeResume: {
-        volume: 0.48,
-        src: synthTone(0.32, (t, p) => {
-          const freq = 220 + 980 * p;
-          const chime = Math.sin(2 * Math.PI * freq * t) * 0.5;
-          const burst = (Math.random() * 2 - 1) * 0.35 * Math.max(0, 1 - p * 2.5);
+        volume: 0.52,
+        src: synthTone(0.36, (t, p) => {
+          const freq = 200 + 1150 * p;
+          const chime = Math.sin(2 * Math.PI * freq * t) * 0.52;
+          const burst = (Math.random() * 2 - 1) * 0.38 * Math.max(0, 1 - p * 2.2);
           return chime + burst;
         }),
       },
       dash: {
-        volume: 0.3,
+        volume: 0.32,
         src: synthTone(0.13, (t, p) => {
-          const freq = 260 + 480 * p;
+          const freq = 280 + 520 * p;
           return Math.sin(2 * Math.PI * freq * t) * 0.35 + (Math.random() * 2 - 1) * 0.35 * (1 - p);
         }),
       },
       pickup: {
         volume: 0.28,
         src: synthTone(0.13, (t, p) => {
-          const freq = p < 0.5 ? 740 : 1110;
+          const freq = p < 0.5 ? 740 : 1120;
           return Math.sin(2 * Math.PI * freq * t) * 0.7;
         }),
       },
+      loot: {
+        volume: 0.45,
+        src: synthTone(0.45, (t, p) => {
+          const f = p < 0.25 ? 587.3 : p < 0.5 ? 880 : 1174.6;
+          return Math.sin(2 * Math.PI * f * t) * 0.65;
+        }),
+      },
+      portal: {
+        volume: 0.46,
+        src: synthTone(0.42, (t, p) => {
+          const f1 = 300 + 620 * p;
+          const f2 = 450 + 930 * p;
+          return Math.sin(2 * Math.PI * f1 * t) * 0.42 + Math.sin(2 * Math.PI * f2 * t) * 0.42;
+        }),
+      },
+      warn: {
+        volume: 0.24,
+        src: synthTone(0.11, (t, p) => Math.sin(2 * Math.PI * (880 + 180 * p) * t) * 0.55),
+      },
       hit: {
-        volume: 0.2,
-        src: synthTone(0.06, (t, p) => Math.sin(2 * Math.PI * (190 - 90 * p) * t) * 0.75),
+        volume: 0.24,
+        src: synthTone(0.07, (t, p) => Math.sin(2 * Math.PI * (220 - 110 * p) * t) * 0.78),
       },
       hurt: {
-        volume: 0.42,
-        src: synthTone(0.2, (t, p) => {
-          const freq = 150 - 70 * p;
-          return Math.sign(Math.sin(2 * Math.PI * freq * t)) * 0.45 + (Math.random() * 2 - 1) * 0.2;
+        volume: 0.45,
+        src: synthTone(0.22, (t, p) => {
+          const freq = 155 - 75 * p;
+          return Math.sign(Math.sin(2 * Math.PI * freq * t)) * 0.48 + (Math.random() * 2 - 1) * 0.22;
         }),
       },
       revive: {
-        volume: 0.52,
-        src: synthTone(0.55, (t, p) => {
-          const f1 = 440 + 220 * p;
-          const f2 = 660 + 330 * p;
-          return Math.sin(2 * Math.PI * f1 * t) * 0.45 + Math.sin(2 * Math.PI * f2 * t) * 0.45;
+        volume: 0.54,
+        src: synthTone(0.58, (t, p) => {
+          const f1 = 440 + 240 * p;
+          const f2 = 660 + 360 * p;
+          return Math.sin(2 * Math.PI * f1 * t) * 0.48 + Math.sin(2 * Math.PI * f2 * t) * 0.48;
         }),
       },
       levelUp: {
-        volume: 0.42,
+        volume: 0.44,
         src: synthTone(0.42, (t, p) => {
           const step = p < 0.33 ? 523.25 : p < 0.66 ? 659.25 : 783.99;
-          return Math.sin(2 * Math.PI * step * t) * 0.65;
+          return Math.sin(2 * Math.PI * step * t) * 0.68;
         }),
       },
       boss: {
-        volume: 0.5,
-        src: synthTone(0.65, (t, p) => {
-          const freq = 110 + 28 * Math.sin(2 * Math.PI * 6 * t);
-          return Math.sin(2 * Math.PI * freq * t) * 0.65 * (1 - p * 0.3);
+        volume: 0.52,
+        src: synthTone(0.68, (t, p) => {
+          const freq = 105 + 32 * Math.sin(2 * Math.PI * 6 * t);
+          return Math.sin(2 * Math.PI * freq * t) * 0.7 * (1 - p * 0.25);
         }),
       },
     };

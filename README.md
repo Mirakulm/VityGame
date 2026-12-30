@@ -1,40 +1,24 @@
-# VityGame：零秒行動（ZERO SECOND）
+# VityGame：零秒行動（ZERO SECOND）v2.0
 
-專為手機與瀏覽器打造的 **2D 時間停止動作 Roguelike** 遊戲，靈感源自《零秒（Ascend to ZERO）》的「時間即資源、隨時停止時間規劃走位與爆發清場」核心樂趣，並針對行動裝置小螢幕最佳化大字體 HUD 與雙拇指觸控手感。
+專為**手機直式雙手**打造的 **2.5D 斜俯視體素時間停止動作 Roguelike** 遊戲，以 `Three.js` 呈現立體科幻地牢房間、紅區攻擊預警、雙主動技能時停連招、6 種 3D 實體武器刷寶與分支傳送門推進體驗。
 
-## 核心玩法特色
-- **30.0 秒倒數即血量與資源**：擊敗敵人掉落時間碎片延長倒數；生命歸零且剩餘時間足夠時，會自動消耗 10 秒觸發「時空逆轉復活」。
-- **一鍵時間停止（Time Stop）**：凍結全場敵人、彈幕與倒數計時器，在時停中疊加時空印記或懸停子彈，解除時停瞬間引爆清場。
-- **3 位定位鮮明的化身**：
-  - **時空行者（Chrono Walker）**：延長時停並於解除瞬間釋放時空震波。
-  - **緋櫻劍豪（Sakura Blademaster）**：廣角近戰連斬疊加流血，解除時停引爆全層流血傷害。
-  - **鎏金槍手（Gilded Gunslinger）**：雙槍彈幕與額外刷金，時停中子彈懸停蓄力並於解除瞬間高速齊射。
-- **12 種技術晶片與詞綴重洗（Reroll）**：升級 3 選 1 構築流派，可消耗局內金幣重洗晶片。
-- **ZERO 次元終局與雲端排行**：突破第 5 波 Boss 進入無限 ZERO 次元，搭配 Google 帳號雲端存檔與永久強化。
+## v2.0 核心特色
+- **真 2.5D 斜俯視體素戰場**：立體地牢牆壁與掩體柱、動態陰影、3D 體素英雄與機甲敵人、擊殺 3D 方塊爆碎彈跳與 Hitstop 打擊頓幀。
+- **房間推進 + 3D 傳送門路線抉擇**：每間房清怪奪取時間獎勵後開啟北方發光傳送門，自由選擇「軍械武器庫 / 晶片實驗室 / 菁英時空室 / 艾昂補給站（安全暫停時間商店） / BOSS 審判間」。
+- **紅區預警 + 雙主動技時停爆發**：敵人重錘紅圈、狙擊雷射紅線與 Boss 十字光束皆有清晰預警，隨時開啟「時停」定格全場並連放 2 招主動技疊印記，解除瞬間爆碎清房。
+- **6 種實體 3D 武器刷寶**：時空雙刃、緋櫻太刀、鎏金雙槍、破界重劍、量子磁軌砲、霜月浮游機，4 階稀有度與隨機詞綴，換裝立即改變手中 3D 武器與打法。
+- **手機直式雙手最佳化**：底部左手虛擬搖桿 + 右手四鍵弧形操作區（雙技能 / 閃避 / 時停環），電腦支援 `WASD`、`空白鍵`（時停）、`Shift`（閃避）、`J / K`（雙技能）、`E`（進傳送門）。
 
-## 安全與官方套件架構
-本專案僅採用官方或業界主流開源套件，並落實金鑰隔離與存取控制：
-- **遊戲引擎**：[Phaser 3](https://github.com/phaserjs/phaser) + TypeScript + Vite
-- **音效引擎**：[Howler.js](https://github.com/goldfire/howler.js)（全本地程式合成無外鏈安全音效）
-- **AI 戰術後端**：Google 原廠 [`@google/genai`](https://github.com/googleapis/js-genai) SDK + Express（所有 API 呼叫皆經後端代理與 Firebase ID Token 驗證）
-- **雲端資料庫與驗證**：Firebase Auth（Google 登入）+ Firestore Enterprise + 經審計的 `firestore.rules`
+## 安全開源與官方套件架構
+- **2.5D 引擎**：[Three.js](https://github.com/mrdoob/three.js) + TypeScript + Vite
+- **音效庫**：[Howler.js](https://github.com/goldfire/howler.js)（全本地合成安全音效）
+- **AI 戰術後端**：Google 原廠 [`@google/genai`](https://github.com/googleapis/js-genai) SDK + Express + Firebase Admin SDK
+- **雲端驗證與存檔**：Firebase Auth（Google 登入）+ Firestore Enterprise（經審計的 `firestore.rules`）
 
-## 本地開發與安全設定
-1. 安裝依賴：
-   ```bash
-   bun install
-   # 或 npm install
-   ```
-2. （選用）若要在本地啟用即時 Gemini AI 戰術建議，請複製 `.env.example` 為 `.env` 並填入你的 `GEMINI_API_KEY`（`.env` 已被 `.gitignore` 嚴格排除，絕不會推送至 GitHub）：
-   ```bash
-   cp .env.example .env
-   ```
-3. 建置並啟動伺服器：
-   ```bash
-   bun run build
-   node server.js
-   ```
-4. 開啟 `http://localhost:8080` 即可遊玩。
-
-## 企劃文件
-詳細遊戲設計企劃請見 [`docs/GAME_DESIGN.md`](docs/GAME_DESIGN.md)（已同步備份至 Google 雲端硬碟 `VityGame/01_企劃與設計文件`）。
+## 本地開發
+```bash
+bun install
+bun run build
+node server.js
+```
+（選用）複製 `.env.example` 為 `.env` 填入 `GEMINI_API_KEY` 即可於本地啟用即時 Gemini 模型戰術分析；`.env` 已被 `.gitignore` 嚴格排除。
