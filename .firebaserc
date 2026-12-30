@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "axiomatic-cider-ntpdm",
+    "production": "axiomatic-cider-ntpdm"
+  }
+}

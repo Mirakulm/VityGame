@@ -1,0 +1,227 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "Player Profile",
+      "description": "Persistent player cloud save containing selected avatar, accumulated gold, personal best records, and meta upgrade levels.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the player who owns this profile.",
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Player display name shown in HUD and leaderboard.",
+          "maxLength": 40
+        },
+        "selectedAvatar": {
+          "type": "string",
+          "description": "Currently selected avatar identifier.",
+          "pattern": "^(chrono|sakura|gilded)$"
+        },
+        "totalGold": {
+          "type": "integer",
+          "description": "Accumulated meta-currency gold available for permanent upgrades."
+        },
+        "bestScore": {
+          "type": "integer",
+          "description": "Highest single-run score achieved by the player."
+        },
+        "bestWave": {
+          "type": "integer",
+          "description": "Highest wave reached by the player."
+        },
+        "bestZeroDepth": {
+          "type": "integer",
+          "description": "Deepest ZERO Dimension depth reached."
+        },
+        "totalRuns": {
+          "type": "integer",
+          "description": "Total number of saved runs."
+        },
+        "maxTimeLevel": {
+          "type": "integer",
+          "description": "Permanent starting countdown upgrade level (0-10)."
+        },
+        "damageLevel": {
+          "type": "integer",
+          "description": "Permanent base damage upgrade level (0-10)."
+        },
+        "stopGaugeLevel": {
+          "type": "integer",
+          "description": "Permanent time-stop energy capacity upgrade level (0-10)."
+        },
+        "goldBoostLevel": {
+          "type": "integer",
+          "description": "Permanent gold multiplier upgrade level (0-10)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO timestamp or Firestore server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "displayName",
+        "selectedAvatar",
+        "totalGold",
+        "bestScore",
+        "bestWave",
+        "bestZeroDepth",
+        "totalRuns",
+        "maxTimeLevel",
+        "damageLevel",
+        "stopGaugeLevel",
+        "goldBoostLevel",
+        "updatedAt"
+      ]
+    },
+    "RunRecord": {
+      "title": "Run Record",
+      "description": "Immutable completed game run record used for personal run history and the authenticated ZERO Dimension leaderboard.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the player.",
+          "maxLength": 128
+        },
+        "playerName": {
+          "type": "string",
+          "description": "Display name recorded for the run.",
+          "maxLength": 40
+        },
+        "avatarId": {
+          "type": "string",
+          "description": "Avatar used during the run.",
+          "pattern": "^(chrono|sakura|gilded)$"
+        },
+        "score": {
+          "type": "integer",
+          "description": "Final run score."
+        },
+        "wave": {
+          "type": "integer",
+          "description": "Final wave reached."
+        },
+        "zeroDepth": {
+          "type": "integer",
+          "description": "ZERO Dimension depth reached (0 if before Wave 6)."
+        },
+        "kills": {
+          "type": "integer",
+          "description": "Total enemies defeated in the run."
+        },
+        "goldEarned": {
+          "type": "integer",
+          "description": "Total gold collected in the run."
+        },
+        "timeRevivesUsed": {
+          "type": "integer",
+          "description": "Number of time-revives triggered during the run."
+        },
+        "chips": {
+          "type": "array",
+          "description": "List of tech chip IDs collected during the run (max 16)."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether the record is visible on the authenticated leaderboard."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Server timestamp when the run was saved."
+        }
+      },
+      "required": [
+        "ownerId",
+        "playerName",
+        "avatarId",
+        "score",
+        "wave",
+        "zeroDepth",
+        "kills",
+        "goldEarned",
+        "timeRevivesUsed",
+        "chips",
+        "isPublic",
+        "createdAt"
+      ]
+    },
+    "TacticalLog": {
+      "title": "Tactical Log",
+      "description": "Server-generated AI build analysis and tactical coaching advice for a completed run.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the requesting player.",
+          "maxLength": 128
+        },
+        "avatarId": {
+          "type": "string",
+          "description": "Avatar analyzed.",
+          "pattern": "^(chrono|sakura|gilded)$"
+        },
+        "wave": {
+          "type": "integer",
+          "description": "Wave reached in analyzed run."
+        },
+        "score": {
+          "type": "integer",
+          "description": "Score in analyzed run."
+        },
+        "buildTitle": {
+          "type": "string",
+          "description": "Short tactical build archetype title.",
+          "maxLength": 80
+        },
+        "advice": {
+          "type": "string",
+          "description": "Detailed actionable tactical coaching tips.",
+          "maxLength": 1200
+        },
+        "nextChipGoal": {
+          "type": "string",
+          "description": "Recommended chip synergy to chase next run.",
+          "maxLength": 200
+        },
+        "source": {
+          "type": "string",
+          "description": "Engine that generated the report.",
+          "pattern": "^(gemini|tactical-engine)$"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Server timestamp when generated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "avatarId",
+        "wave",
+        "score",
+        "buildTitle",
+        "advice",
+        "nextChipGoal",
+        "source",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/playerProfiles/{profileId}": {
+      "schema": "PlayerProfile",
+      "description": "Private player cloud save profiles keyed by Firebase Auth UID."
+    },
+    "/runRecords/{recordId}": {
+      "schema": "RunRecord",
+      "description": "Immutable game run records for personal history and authenticated public leaderboard."
+    },
+    "/tacticalLogs/{logId}": {
+      "schema": "TacticalLog",
+      "description": "Server-written AI tactical coaching logs readable only by the owning player."
+    }
+  }
+}

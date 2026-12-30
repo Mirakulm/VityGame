@@ -1,0 +1,191 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - Collection playerProfiles (ID: {profileId} == Firebase Auth UID):
+//   ownerId: string (required, immutable, == profileId, size 1..128)
+//   displayName: string (required, size 1..40)
+//   selectedAvatar: string (required, enum: chrono | sakura | gilded)
+//   totalGold: int (required, 0..100000000)
+//   bestScore: int (required, 0..100000000)
+//   bestWave: int (required, 1..999)
+//   bestZeroDepth: int (required, 0..999)
+//   totalRuns: int (required, 0..1000000)
+//   maxTimeLevel: int (required, 0..10)
+//   damageLevel: int (required, 0..10)
+//   stopGaugeLevel: int (required, 0..10)
+//   goldBoostLevel: int (required, 0..10)
+//   updatedAt: timestamp (required)
+// - Collection runRecords (ID: auto-generated):
+//   ownerId: string (required, immutable, == request.auth.uid, size 1..128)
+//   playerName: string (required, size 1..40)
+//   avatarId: string (required, enum: chrono | sakura | gilded)
+//   score: int (required, 0..100000000)
+//   wave: int (required, 1..999)
+//   zeroDepth: int (required, 0..999)
+//   kills: int (required, 0..1000000)
+//   goldEarned: int (required, 0..1000000)
+//   timeRevivesUsed: int (required, 0..50)
+//   chips: list (required, size 0..16)
+//   isPublic: bool (required)
+//   createdAt: timestamp (required, == request.time)
+// - Collection tacticalLogs (ID: auto-generated, server-written via Firebase Admin SDK):
+//   ownerId: string (required, size 1..128)
+//   avatarId: string (required, enum: chrono | sakura | gilded)
+//   wave: int, score: int, buildTitle: string, advice: string, nextChipGoal: string, source: string, createdAt: timestamp
+//
+// Access Matrix:
+// - playerProfiles/{profileId}:
+//   get: owner only (isOwner(profileId)); list: owner only (resource.data.ownerId == request.auth.uid);
+//   create: owner only (ownerId == profileId && isValidPlayerProfile);
+//   update: owner only (ownerId immutable && isValidPlayerProfile);
+//   delete: owner only (isOwner(profileId) && resource.data.ownerId == request.auth.uid)
+// - runRecords/{recordId}:
+//   get/list: signed-in users where isPublic == true or ownerId == request.auth.uid;
+//   create: signed-in owner (ownerId == request.auth.uid && isValidRunRecord);
+//   update: denied (immutable run records);
+//   delete: owner only (resource.data.ownerId == request.auth.uid)
+// - tacticalLogs/{logId}:
+//   get/list: signed-in owner only (resource.data.ownerId == request.auth.uid);
+//   create/update/delete: denied on client (server Admin SDK writes only)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidAvatarId(val) {
+      return val is string && val in ['chrono', 'sakura', 'gilded'];
+    }
+
+    function isIntInRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    function isValidPlayerProfile(data) {
+      let allowed = [
+        'ownerId',
+        'displayName',
+        'selectedAvatar',
+        'totalGold',
+        'bestScore',
+        'bestWave',
+        'bestZeroDepth',
+        'totalRuns',
+        'maxTimeLevel',
+        'damageLevel',
+        'stopGaugeLevel',
+        'goldBoostLevel',
+        'updatedAt'
+      ];
+      return hasRequiredFields(data, allowed)
+        && hasOnlyAllowedFields(data, allowed)
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 40
+        && isValidAvatarId(data.selectedAvatar)
+        && isIntInRange(data.totalGold, 0, 100000000)
+        && isIntInRange(data.bestScore, 0, 100000000)
+        && isIntInRange(data.bestWave, 1, 999)
+        && isIntInRange(data.bestZeroDepth, 0, 999)
+        && isIntInRange(data.totalRuns, 0, 1000000)
+        && isIntInRange(data.maxTimeLevel, 0, 10)
+        && isIntInRange(data.damageLevel, 0, 10)
+        && isIntInRange(data.stopGaugeLevel, 0, 10)
+        && isIntInRange(data.goldBoostLevel, 0, 10)
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidRunRecord(data) {
+      let allowed = [
+        'ownerId',
+        'playerName',
+        'avatarId',
+        'score',
+        'wave',
+        'zeroDepth',
+        'kills',
+        'goldEarned',
+        'timeRevivesUsed',
+        'chips',
+        'isPublic',
+        'createdAt'
+      ];
+      return hasRequiredFields(data, allowed)
+        && hasOnlyAllowedFields(data, allowed)
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.playerName is string
+        && data.playerName.size() >= 1
+        && data.playerName.size() <= 40
+        && isValidAvatarId(data.avatarId)
+        && isIntInRange(data.score, 0, 100000000)
+        && isIntInRange(data.wave, 1, 999)
+        && isIntInRange(data.zeroDepth, 0, 999)
+        && isIntInRange(data.kills, 0, 1000000)
+        && isIntInRange(data.goldEarned, 0, 1000000)
+        && isIntInRange(data.timeRevivesUsed, 0, 50)
+        && data.chips is list
+        && data.chips.size() <= 16
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    match /playerProfiles/{profileId} {
+      allow get: if isOwner(profileId);
+      allow list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(profileId)
+        && request.resource.data.ownerId == profileId
+        && isValidPlayerProfile(request.resource.data);
+      allow update: if isOwner(profileId)
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && isValidPlayerProfile(request.resource.data);
+      allow delete: if isOwner(profileId)
+        && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /runRecords/{recordId} {
+      allow get, list: if isAuthenticated()
+        && (resource.data.isPublic == true || resource.data.ownerId == request.auth.uid);
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidRunRecord(request.resource.data);
+      allow update: if false;
+      allow delete: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /tacticalLogs/{logId} {
+      allow get, list: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+      allow write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

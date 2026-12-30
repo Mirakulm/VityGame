@@ -1,0 +1,231 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import { initializeApp, getApps } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { getFirestore, FieldValue } from 'firebase-admin/firestore';
+import { GoogleGenAI } from '@google/genai';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Load Firebase client config to obtain projectId and named Firestore database ID
+const firebaseConfigPath = path.join(__dirname, 'firebase-applet-config.json');
+const firebaseConfig = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf8'));
+
+const adminApp = getApps().length
+  ? getApps()[0]
+  : initializeApp({ projectId: firebaseConfig.projectId });
+
+const adminAuth = getAuth(adminApp);
+const adminDb = getFirestore(adminApp, firebaseConfig.firestoreDatabaseId);
+
+const ALLOWED_AVATARS = new Set(['chrono', 'sakura', 'gilded']);
+
+const AVATAR_LABELS = {
+  chrono: '時空行者 (Chrono Walker)',
+  sakura: '緋櫻劍豪 (Sakura Blademaster)',
+  gilded: '鎏金槍手 (Gilded Gunslinger)',
+};
+
+function sanitizeString(value, maxLen) {
+  if (typeof value !== 'string') return '';
+  return value.trim().slice(0, maxLen);
+}
+
+function clampInt(value, min, max) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return min;
+  return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+function buildDeterministicAdvice({ avatarId, wave, zeroDepth, score, kills, chips, timeRevivesUsed }) {
+  const chipSet = new Set(chips);
+  let buildTitle = '均衡時空拓荒流';
+  let nextChipGoal = '優先湊齊「時停延長 + 擊殺回能」達成高覆蓋率時停循環';
+
+  if (avatarId === 'sakura' || chipSet.has('crimson_bleed') || chipSet.has('wide_slash')) {
+    buildTitle = '緋櫻流血爆發流';
+    nextChipGoal = '尋找「緋櫻流血 + 暴擊超載 + 時停延伸」，在時停內疊層並於解除瞬間一次結算。';
+  } else if (avatarId === 'gilded' || chipSet.has('ricochet_shot') || chipSet.has('multi_shot')) {
+    buildTitle = '鎏金懸停彈幕流';
+    nextChipGoal = '搭配「多重彈道 + 彈射飛彈 + 賞金火力」，利用時停蓄力齊射清場並滾雪球刷金。';
+  } else if (chipSet.has('chrono_nova') || chipSet.has('stop_duration')) {
+    buildTitle = '無限時停震波流';
+    nextChipGoal = '疊加「時停回能 + 時空震波 + 時間掠奪」，讓每次解除時停都直接收割時間碎片。';
+  }
+
+  const tips = [];
+  if (wave < 5) {
+    tips.push(`本局推進至第 ${wave} 波（擊殺 ${kills} 敵人）。前期建議在彈幕密集時才開啟時停，保留能量對付菁英怪以穩定回收時間碎片。`);
+  } else if (zeroDepth > 0) {
+    tips.push(`已成功突破 Boss 並踏入 ZERO 次元第 ${zeroDepth} 層（積分 ${score}）！高層彈幕極密集，務必交替使用閃避無敵幀與短時停切入輸出。`);
+  } else {
+    tips.push(`本局成功挑戰第 ${wave} 波 Boss 門檻！面對次元守門者的螺旋彈幕時，開啟時停直接貼近疊滿時空印記能大幅縮短擊殺時間。`);
+  }
+
+  if (timeRevivesUsed > 0) {
+    tips.push(`本局觸發了 ${timeRevivesUsed} 次時空逆轉復活，建議回機庫優先升級「起始時間」或局內挑選「護盾核心」降低時間損耗。`);
+  } else {
+    tips.push('本局走位穩定、未消耗額外復活時間，可更積極利用局內金幣重洗技術晶片，加速核心流派成型。');
+  }
+
+  return {
+    buildTitle: buildTitle.slice(0, 80),
+    advice: tips.join('\n').slice(0, 1200),
+    nextChipGoal: nextChipGoal.slice(0, 200),
+    source: 'tactical-engine',
+  };
+}
+
+async function generateTacticalAdvice(payload) {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    return buildDeterministicAdvice(payload);
+  }
+
+  try {
+    const ai = new GoogleGenAI({ apiKey });
+    const prompt = [
+      '你是手機版時間停止動作 Roguelike 遊戲《零秒行動 ZERO SECOND》的專業戰術顧問。',
+      '請根據玩家剛結束的戰局數據，用繁體中文回覆簡潔、具體、高可讀性的流派診斷 JSON。',
+      `化身：${AVATAR_LABELS[payload.avatarId]}`,
+      `抵達波次：第 ${payload.wave} 波（ZERO 次元層數：${payload.zeroDepth}）`,
+      `最終積分：${payload.score}｜擊殺數：${payload.kills}｜收集金幣：${payload.goldEarned}｜時空復活次數：${payload.timeRevivesUsed}`,
+      `已取得技術晶片：${payload.chips.length > 0 ? payload.chips.join(', ') : '無'}`,
+      '請只輸出合法 JSON 物件，欄位包含：',
+      '- buildTitle: 10字以內的流派稱號',
+      '- advice: 2~3 句實戰改進建議（總長不超過 180 字）',
+      '- nextChipGoal: 下一局優先湊齊的晶片組合目標（不超過 60 字）',
+    ].join('\n');
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.5-flash',
+      contents: prompt,
+      config: {
+        responseMimeType: 'application/json',
+        temperature: 0.7,
+      },
+    });
+
+    const rawText = response.text || '';
+    const parsed = JSON.parse(rawText);
+    const buildTitle = sanitizeString(parsed.buildTitle, 80);
+    const advice = sanitizeString(parsed.advice, 1200);
+    const nextChipGoal = sanitizeString(parsed.nextChipGoal, 200);
+
+    if (buildTitle && advice && nextChipGoal) {
+      return {
+        buildTitle,
+        advice,
+        nextChipGoal,
+        source: 'gemini',
+      };
+    }
+  } catch (err) {
+    console.warn('Gemini tactical advice fallback triggered:', err instanceof Error ? err.message : String(err));
+  }
+
+  return buildDeterministicAdvice(payload);
+}
+
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '32kb' }));
+
+// Security headers (COOP allows Google Sign-In popup window to communicate cleanly)
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
+
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, service: 'vitygame-zero-second' });
+});
+
+app.post('/api/ai/tactical-advice', async (req, res) => {
+  try {
+    const authHeader = req.headers.authorization || '';
+    if (!authHeader.startsWith('Bearer ')) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+
+    const idToken = authHeader.slice(7).trim();
+    if (!idToken || idToken.length > 8192) {
+      return res.status(401).json({ error: 'Invalid token' });
+    }
+
+    const decoded = await adminAuth.verifyIdToken(idToken);
+    const body = req.body || {};
+
+    const avatarId = ALLOWED_AVATARS.has(body.avatarId) ? body.avatarId : 'chrono';
+    const wave = clampInt(body.wave, 1, 999);
+    const zeroDepth = clampInt(body.zeroDepth, 0, 999);
+    const score = clampInt(body.score, 0, 100000000);
+    const kills = clampInt(body.kills, 0, 1000000);
+    const goldEarned = clampInt(body.goldEarned, 0, 1000000);
+    const timeRevivesUsed = clampInt(body.timeRevivesUsed, 0, 50);
+    const chips = Array.isArray(body.chips)
+      ? body.chips
+          .filter((c) => typeof c === 'string')
+          .map((c) => c.trim().slice(0, 40))
+          .filter(Boolean)
+          .slice(0, 16)
+      : [];
+
+    const report = await generateTacticalAdvice({
+      avatarId,
+      wave,
+      zeroDepth,
+      score,
+      kills,
+      goldEarned,
+      timeRevivesUsed,
+      chips,
+    });
+
+    const docRef = await adminDb.collection('tacticalLogs').add({
+      ownerId: decoded.uid,
+      avatarId,
+      wave,
+      score,
+      buildTitle: report.buildTitle,
+      advice: report.advice,
+      nextChipGoal: report.nextChipGoal,
+      source: report.source,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    return res.json({
+      id: docRef.id,
+      ...report,
+    });
+  } catch (err) {
+    const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+    if (code.startsWith('auth/')) {
+      return res.status(401).json({ error: 'Unauthorized session' });
+    }
+    console.error('Error generating tactical advice:', err);
+    return res.status(500).json({ error: 'Unable to generate tactical advice right now' });
+  }
+});
+
+// Serve built Vite frontend
+const distDir = path.join(__dirname, 'dist');
+app.use(express.static(distDir, { maxAge: '1h', index: 'index.html' }));
+
+app.get('*', (_req, res) => {
+  res.sendFile(path.join(distDir, 'index.html'));
+});
+
+const port = Number(process.env.PORT) || 8080;
+const host = process.env.K_SERVICE ? '0.0.0.0' : '127.0.0.1';
+
+app.listen(port, host, () => {
+  console.log(`VityGame server running at http://localhost:${port}`);
+});
