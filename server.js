@@ -215,11 +215,32 @@ app.post('/api/ai/tactical-advice', async (req, res) => {
   }
 });
 
-// Serve built Vite frontend
+// Serve hashed static assets with immutable caching, but NEVER cache index.html
 const distDir = path.join(__dirname, 'dist');
-app.use(express.static(distDir, { maxAge: '1h', index: 'index.html' }));
+app.use(
+  '/assets',
+  express.static(path.join(distDir, 'assets'), {
+    maxAge: '365d',
+    immutable: true,
+  })
+);
+app.use(
+  express.static(distDir, {
+    index: false,
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith('.html')) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
+      }
+    },
+  })
+);
 
 app.get('*', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
   res.sendFile(path.join(distDir, 'index.html'));
 });
 
