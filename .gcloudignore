@@ -14,9 +14,3 @@ coverage/
 *.map
 *.d.ts
 *.tsbuildinfo
-docs/
-README.md
-eslint.config.js
-tsconfig.json
-vite.config.ts
-src/
