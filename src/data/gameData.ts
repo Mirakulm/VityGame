@@ -27,6 +27,10 @@ export interface AvatarSpec {
   role: string;
   accentHex: string;
   accentColor: number;
+  portraitUrl: string;
+  cardUrl: string;
+  cutInTimeStopQuote: string;
+  cutInSkill2Quote: string;
   starterWeapon: WeaponId;
   description: string;
   timeStopPassive: string;
@@ -79,10 +83,10 @@ export const RARITY_META: Record<
   LootRarity,
   { label: string; hex: string; num: number; dmgMult: number; affixCount: number }
 > = {
-  common: { label: '一般', hex: '#94a3b8', num: 0x94a3b8, dmgMult: 1.0, affixCount: 0 },
+  common: { label: '一般', hex: '#cbd5e1', num: 0xcbd5e1, dmgMult: 1.0, affixCount: 0 },
   rare: { label: '稀有', hex: '#38bdf8', num: 0x38bdf8, dmgMult: 1.24, affixCount: 1 },
-  epic: { label: '史詩', hex: '#c084fc', num: 0xc084fc, dmgMult: 1.52, affixCount: 2 },
-  legendary: { label: '傳說', hex: '#f59e0b', num: 0xf59e0b, dmgMult: 1.9, affixCount: 3 },
+  epic: { label: '史詩', hex: '#e879f9', num: 0xe879f9, dmgMult: 1.54, affixCount: 2 },
+  legendary: { label: '傳說', hex: '#facc15', num: 0xfacc15, dmgMult: 1.95, affixCount: 3 },
 };
 
 export const WEAPONS: Record<WeaponId, WeaponBaseSpec> = {
@@ -91,72 +95,72 @@ export const WEAPONS: Record<WeaponId, WeaponBaseSpec> = {
     name: '時空雙刃',
     category: 'melee',
     icon: '⚔️',
-    baseDamage: 30,
-    attackCooldownMs: 310,
-    range: 3.7,
-    arcRad: 2.1,
+    baseDamage: 32,
+    attackCooldownMs: 300,
+    range: 4.1,
+    arcRad: 2.3,
     color: 0x22d3ee,
-    description: '高速雙刀連斬並釋放短距時空斬波，攻守最均衡。',
+    description: '高速雙刃連斬並釋放寬幅時空斬光，攻守最均衡。',
   },
   sakura_katana: {
     id: 'sakura_katana',
     name: '緋櫻太刀',
     category: 'melee',
     icon: '🌸',
-    baseDamage: 38,
-    attackCooldownMs: 350,
-    range: 4.4,
-    arcRad: 2.85,
-    color: 0xfb7185,
-    description: '超大扇形居合橫掃，每一擊附加流血疊層，時停爆發極高。',
+    baseDamage: 40,
+    attackCooldownMs: 340,
+    range: 4.8,
+    arcRad: 2.95,
+    color: 0xf472b6,
+    description: '超大粉紅炎光居合橫掃，每一擊疊加流血，時停爆發驚人。',
   },
   gilded_pistols: {
     id: 'gilded_pistols',
     name: '鎏金雙槍',
     category: 'ranged',
     icon: '🔫',
-    baseDamage: 22,
-    attackCooldownMs: 210,
-    range: 9.2,
+    baseDamage: 24,
+    attackCooldownMs: 205,
+    range: 9.6,
     arcRad: 0.4,
-    color: 0xf59e0b,
-    description: '高速雙槍連發，時停中子彈懸停蓄力並於解除瞬間齊射爆裂。',
+    color: 0xfacc15,
+    description: '高速雙槍連發，時停中金彈懸停蓄力並於解除瞬間齊射爆裂。',
   },
   breaker_greatsword: {
     id: 'breaker_greatsword',
     name: '破界重劍',
     category: 'melee',
     icon: '🗡️',
-    baseDamage: 58,
-    attackCooldownMs: 520,
-    range: 4.8,
-    arcRad: 2.5,
+    baseDamage: 62,
+    attackCooldownMs: 500,
+    range: 5.2,
+    arcRad: 2.65,
     color: 0xf97316,
-    description: '重型立體劈斬，附帶強力擊退與超長打擊頓幀，專破重甲機甲。',
+    description: '重型橘炎大劈斬，強力擊退與超長打擊頓幀，專破重甲。',
   },
   quantum_railgun: {
     id: 'quantum_railgun',
     name: '量子磁軌砲',
     category: 'ranged',
     icon: '⚡',
-    baseDamage: 46,
-    attackCooldownMs: 460,
-    range: 12.5,
+    baseDamage: 48,
+    attackCooldownMs: 440,
+    range: 13.0,
     arcRad: 0.2,
     color: 0x38bdf8,
-    description: '發射貫穿整排機甲的瞬發高能雷射光束，直線清房神兵。',
+    description: '貫穿整排機甲的瞬發高能雷射光束，直線破房神兵。',
   },
   frost_drones: {
     id: 'frost_drones',
     name: '霜月浮游機',
     category: 'drone',
     icon: '🛸',
-    baseDamage: 24,
-    attackCooldownMs: 260,
-    range: 8.6,
+    baseDamage: 26,
+    attackCooldownMs: 250,
+    range: 9.0,
     arcRad: 6.28,
-    color: 0x818cf8,
-    description: '3 台環繞機體的體素浮游無人機同步鎖敵齊射，走位極度自由。',
+    color: 0xa78bfa,
+    description: '3 台環繞機體的體素浮游機同步鎖敵齊射，走位極度靈活。',
   },
 };
 
@@ -201,7 +205,7 @@ export function rollWeaponLoot(
 
   const damage = Math.round(base.baseDamage * rMeta.dmgMult * floorScale * (1 + dmgAffixBonus));
   const attackCooldownMs = Math.max(115, Math.round(base.attackCooldownMs / (1 + spdAffixBonus)));
-  const powerRating = Math.round((damage * (1000 / attackCooldownMs)) * (1 + rarityIdx * 0.22));
+  const powerRating = Math.round(damage * (1000 / attackCooldownMs) * (1 + rarityIdx * 0.22));
 
   return {
     uid: `wpn_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -226,11 +230,15 @@ export const AVATARS: AvatarSpec[] = [
     role: '控場 / 裂空閃斬',
     accentHex: '#22d3ee',
     accentColor: 0x22d3ee,
+    portraitUrl: '/art/hero_chrono.png',
+    cardUrl: '/art/card_chrono.jpg',
+    cutInTimeStopQuote: '「零秒領域展開——時間，就此定格！」',
+    cutInSkill2Quote: '「重力塌縮！全都歸於零吧！」',
     starterWeapon: 'chrono_twinblade',
-    description: '揮舞時空雙刃穿梭戰場，攻守均衡，擅長以時停控場並引爆範圍重力場。',
-    timeStopPassive: '時停耗能 -26%，解除時停引爆廣域「時空崩解」清場。',
+    description: '駕馭黃金時輪與光刃的時空操縱者，擅長以時停定格敵群並引爆廣域重力塌縮。',
+    timeStopPassive: '時停耗能 -26%，解除瞬間引爆廣域「時空崩解」震波。',
     baseHp: 5,
-    moveSpeed: 7.4,
+    moveSpeed: 7.5,
     stopDrainPerSec: 17,
     skill1: {
       id: 'chrono_blink',
@@ -238,7 +246,7 @@ export const AVATARS: AvatarSpec[] = [
       shortName: '閃斬',
       icon: '⚡',
       cooldownSec: 3.6,
-      description: '瞬間突進並撕裂路徑上所有機甲，疊加 2 層時空印記。',
+      description: '高速穿刺突進撕裂路徑機甲，疊加 2 層時空印記。',
     },
     skill2: {
       id: 'chrono_domain',
@@ -253,14 +261,18 @@ export const AVATARS: AvatarSpec[] = [
     id: 'sakura',
     name: '緋櫻劍豪',
     englishName: 'Sakura Blademaster',
-    role: '居合 / 流血瞬殺',
-    accentHex: '#fb7185',
-    accentColor: 0xfb7185,
+    role: '居合 / 櫻花瞬斬',
+    accentHex: '#f472b6',
+    accentColor: 0xf472b6,
+    portraitUrl: '/art/hero_sakura.png',
+    cardUrl: '/art/card_sakura.jpg',
+    cutInTimeStopQuote: '「在花瓣落下之前，勝負已定！」',
+    cutInSkill2Quote: '「奧義・千櫻亂舞！一刀兩斷！」',
     starterWeapon: 'sakura_katana',
-    description: '手持緋櫻太刀施展大範圍拔刀斬，高機動高爆發，專精流血處決流派。',
-    timeStopPassive: '時停中攻速與暴擊飆升，解除瞬間一次引爆全場流血層數！',
+    description: '揮舞霓虹緋櫻太刀的極速劍豪，超高斬擊範圍與流血疊層，一閃清場最爽快。',
+    timeStopPassive: '時停中斬速飆升，解除瞬間一次引爆全場流血層數！',
     baseHp: 6,
-    moveSpeed: 8.0,
+    moveSpeed: 8.1,
     stopDrainPerSec: 22,
     skill1: {
       id: 'sakura_iaido',
@@ -268,7 +280,7 @@ export const AVATARS: AvatarSpec[] = [
       shortName: '居合',
       icon: '🌸',
       cooldownSec: 3.0,
-      description: '拔刀極速穿刺斬擊，對沿途敵人造成高額暴擊並附加 4 層流血。',
+      description: '拔刀極速穿刺斬擊，對沿途敵人暴擊並附加 4 層流血。',
     },
     skill2: {
       id: 'sakura_tempest',
@@ -276,7 +288,7 @@ export const AVATARS: AvatarSpec[] = [
       shortName: '亂舞',
       icon: '⚔️',
       cooldownSec: 6.8,
-      description: '360° 連續多段櫻花劍風暴，瞬間橫掃整間地牢的近身敵群！',
+      description: '360° 連續多段櫻花劍風暴，瞬間橫掃整間實驗室敵群！',
     },
   },
   {
@@ -284,13 +296,17 @@ export const AVATARS: AvatarSpec[] = [
     name: '鎏金槍手',
     englishName: 'Gilded Gunslinger',
     role: '懸停彈幕 / 軌道砲擊',
-    accentHex: '#f59e0b',
-    accentColor: 0xf59e0b,
+    accentHex: '#facc15',
+    accentColor: 0xfacc15,
+    portraitUrl: '/art/hero_gilded.png',
+    cardUrl: '/art/card_gilded.jpg',
+    cutInTimeStopQuote: '「子彈先停在半空——好戲現在才開始！」',
+    cutInSkill2Quote: '「軌道賞金砲鎖定！全彈轟炸！」',
     starterWeapon: 'gilded_pistols',
-    description: '雙持鎏金左輪與軌道砲支援，擊殺額外 +35% 金幣，商店刷裝最爽快。',
-    timeStopPassive: '時停中發射的子彈全數懸停半空，解除瞬間雙倍速齊射清房！',
+    description: '雙持鎏金重槍與軌道砲支援的賞金獵人，刷金倍率高，商店掃貨與彈幕爆發兼具。',
+    timeStopPassive: '時停中發射的金彈全數懸停半空，解除瞬間雙倍速齊射！',
     baseHp: 4,
-    moveSpeed: 7.5,
+    moveSpeed: 7.6,
     stopDrainPerSec: 22,
     skill1: {
       id: 'gilded_fanfire',
@@ -298,7 +314,7 @@ export const AVATARS: AvatarSpec[] = [
       shortName: '扇射',
       icon: '🔥',
       cooldownSec: 3.2,
-      description: '一次傾瀉 7 發貫穿金彈（時停期間將化作懸停彈牆蓄力爆發）。',
+      description: '傾瀉 7 發貫穿金彈（時停期間化作懸停彈牆蓄力爆發）。',
     },
     skill2: {
       id: 'gilded_orbital',
@@ -318,56 +334,63 @@ export interface RoomMeta {
   icon: string;
   colorHex: string;
   colorNum: number;
+  ledText: string;
 }
 
 export const ROOM_META: Record<RoomType, RoomMeta> = {
   combat: {
     type: 'combat',
-    title: '廢墟前哨房',
-    subtitle: '殲滅機甲並奪取時間碎片',
+    title: '實驗室前哨',
+    subtitle: '殲滅失控機甲奪取時間',
     icon: '⚔️',
-    colorHex: '#38bdf8',
-    colorNum: 0x38bdf8,
+    colorHex: '#22d3ee',
+    colorNum: 0x22d3ee,
+    ledText: 'SECTOR',
   },
   weapon: {
     type: 'weapon',
     title: '軍械武器庫',
-    subtitle: '通關必掉高階 3D 實體武器',
+    subtitle: '通關必掉高階實體武器',
     icon: '🗡️',
-    colorHex: '#f59e0b',
-    colorNum: 0xf59e0b,
+    colorHex: '#facc15',
+    colorNum: 0xfacc15,
+    ledText: 'ARMORY',
   },
   chip: {
     type: 'chip',
     title: '晶片實驗室',
-    subtitle: '通關免費選擇 3 選 1 技術晶片',
+    subtitle: '通關免費選擇技術晶片',
     icon: '⚡',
-    colorHex: '#22d3ee',
-    colorNum: 0x22d3ee,
+    colorHex: '#38bdf8',
+    colorNum: 0x38bdf8,
+    ledText: 'CHIPS',
   },
   elite: {
     type: 'elite',
     title: '菁英時空室',
-    subtitle: '高難度重甲機甲・豐厚時間獎勵',
+    subtitle: '重甲菁英・大量時間獎勵',
     icon: '⏳',
-    colorHex: '#c084fc',
-    colorNum: 0xc084fc,
+    colorHex: '#e879f9',
+    colorNum: 0xe879f9,
+    ledText: 'ELITE',
   },
   shop: {
     type: 'shop',
     title: '艾昂補給站',
-    subtitle: '倒數暫停・購買傳說武器與強化',
+    subtitle: '安全暫停倒數・購買裝備',
     icon: '🛒',
     colorHex: '#34d399',
     colorNum: 0x34d399,
+    ledText: 'SHOP',
   },
   boss: {
     type: 'boss',
     title: 'BOSS 審判間',
-    subtitle: '擊破次元守門者・晉升 ZERO 次元',
+    subtitle: '擊破守門者進入 ZERO 次元',
     icon: '💀',
     colorHex: '#fb7185',
     colorNum: 0xfb7185,
+    ledText: 'BOSS',
   },
 };
 
@@ -405,7 +428,7 @@ export const TECH_CHIPS: TechChipSpec[] = [
     icon: '🩸',
     rarity: 'rare',
     rarityLabel: '稀有',
-    description: '所有攻擊附帶流血疊層，解除時停瞬間引爆高額流血處決傷害。',
+    description: '所有攻擊附帶流血疊層，解除時停瞬間引爆高額流血傷害。',
   },
   {
     id: 'stop_duration',
@@ -413,7 +436,7 @@ export const TECH_CHIPS: TechChipSpec[] = [
     icon: '⏳',
     rarity: 'epic',
     rarityLabel: '史詩',
-    description: '時停能量消耗降低 24%，讓你有更充裕時間連放主動技能。',
+    description: '時停能量消耗降低 24%，讓你有更充裕時間連放主動技。',
   },
   {
     id: 'chrono_recharge',
@@ -429,7 +452,7 @@ export const TECH_CHIPS: TechChipSpec[] = [
     icon: '💥',
     rarity: 'epic',
     rarityLabel: '史詩',
-    description: '解除時停時引爆大範圍 3D 衝擊波，擊飛敵群並清空殘留攻擊。',
+    description: '解除時停時引爆大範圍 3D 衝擊波，擊飛敵群並清空威脅。',
   },
   {
     id: 'time_vampire',
@@ -445,7 +468,7 @@ export const TECH_CHIPS: TechChipSpec[] = [
     icon: '⏩',
     rarity: 'common',
     rarityLabel: '一般',
-    description: '普攻速度 +18%，且主動技能 1 與 2 冷卻時間縮短 18%。',
+    description: '普攻速度 +18%，且雙主動技能冷卻時間縮短 18%。',
   },
   {
     id: 'crit_overdrive',
@@ -453,7 +476,7 @@ export const TECH_CHIPS: TechChipSpec[] = [
     icon: '🎯',
     rarity: 'rare',
     rarityLabel: '稀有',
-    description: '暴擊率 +16%、暴擊傷害 +40%，刀刀爆發紅字。',
+    description: '暴擊率 +16%、暴擊傷害 +40%，刀刀爆發金黃大字。',
   },
   {
     id: 'gold_power',
@@ -555,7 +578,7 @@ export interface PlayerProfile {
 export interface RunSummary {
   avatarId: AvatarId;
   score: number;
-  wave: number; // Room number reached
+  wave: number;
   zeroDepth: number;
   kills: number;
   goldEarned: number;

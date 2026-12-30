@@ -34,6 +34,7 @@ import {
 import { soundEngine } from './audio/soundEngine';
 import {
   ZeroSecond3DEngine,
+  type CutInEvent,
   type HudSnapshot,
   type ShopItem,
 } from './game/ZeroSecond3DEngine';
@@ -42,7 +43,14 @@ normalizeLocalhostIfNeeded();
 
 // DOM references
 const gameRoot = document.getElementById('game-root') as HTMLElement;
+const timeStopVignette = document.getElementById('timestop-vignette') as HTMLElement;
+const cutInOverlay = document.getElementById('cutin-overlay') as HTMLElement;
+const cutInImg = document.getElementById('cutin-img') as HTMLImageElement;
+const cutInLabel = document.getElementById('cutin-label') as HTMLElement;
+const cutInQuote = document.getElementById('cutin-quote') as HTMLElement;
+
 const hudEl = document.getElementById('hud') as HTMLElement;
+const hudHeroThumb = document.getElementById('hud-hero-thumb') as HTMLImageElement;
 const hangarOverlay = document.getElementById('hangar-overlay') as HTMLElement;
 const lootModal = document.getElementById('loot-modal') as HTMLElement;
 const shopModal = document.getElementById('shop-modal') as HTMLElement;
@@ -107,7 +115,7 @@ const leaderboardContent = document.getElementById('leaderboard-content') as HTM
 const tacticsContent = document.getElementById('tactics-content') as HTMLElement;
 const btnStartGame = document.getElementById('btn-start-game') as HTMLButtonElement;
 
-// Loot, Shop, Chip, Pause, GameOver Modals
+// Modals
 const lootTitle = document.getElementById('loot-title') as HTMLElement;
 const lootCompareBody = document.getElementById('loot-compare-body') as HTMLElement;
 const btnEquipLoot = document.getElementById('btn-equip-loot') as HTMLButtonElement;
@@ -145,6 +153,7 @@ let leaderboardRecords: RunRecord[] = [];
 let tacticalLogs: TacticalLog[] = [];
 let lastRunSummary: RunSummary | null = null;
 let lastRunSaved = false;
+let cutInTimerId: number | null = null;
 
 let unsubProfile: Unsubscribe | null = null;
 let unsubLeaderboard: Unsubscribe | null = null;
@@ -159,6 +168,24 @@ function escapeHtml(str: string): string {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
+}
+
+function triggerCutInBanner(ev: CutInEvent): void {
+  if (cutInTimerId !== null) window.clearTimeout(cutInTimerId);
+  cutInImg.src = ev.portraitUrl;
+  cutInLabel.textContent = ev.skillLabel;
+  cutInLabel.style.color = ev.accentHex;
+  cutInQuote.textContent = ev.quote;
+
+  // Restart CSS sweep animation cleanly
+  cutInOverlay.classList.add('hidden');
+  void cutInOverlay.offsetWidth;
+  cutInOverlay.classList.remove('hidden');
+
+  cutInTimerId = window.setTimeout(() => {
+    cutInOverlay.classList.add('hidden');
+    cutInTimerId = null;
+  }, 1150);
 }
 
 function showAuthBanner(message: string, withStandaloneLink = false): void {
@@ -195,11 +222,14 @@ function renderAvatars(): void {
     card.type = 'button';
     card.className = `avatar-card${selectedAvatar === av.id ? ' selected' : ''}`;
     card.innerHTML = `
-      <div class="avatar-top">
-        <span class="avatar-name" style="color:${av.accentHex}">${av.name}</span>
-        <span class="avatar-role">${av.role}</span>
+      <div class="avatar-visual-row">
+        <img class="avatar-portrait-img" src="${av.portraitUrl}" alt="${av.name}" />
+        <div class="avatar-meta-col">
+          <span class="avatar-name" style="color:${av.accentHex}">${av.name}</span>
+          <span class="avatar-role">${av.role}</span>
+          <p class="avatar-desc">${av.description}</p>
+        </div>
       </div>
-      <p class="avatar-desc">${av.description}</p>
       <div class="avatar-skills-preview">
         <span class="mini-skill-chip">${starter.icon} ${starter.name}</span>
         <span class="mini-skill-chip">${av.skill1.icon} ${av.skill1.name}</span>
@@ -210,7 +240,7 @@ function renderAvatars(): void {
     card.addEventListener('click', () => {
       selectedAvatar = av.id;
       renderAvatars();
-      syncSkillButtonLabels();
+      syncHeroVisuals();
       if (currentUser) {
         saveSelectedAvatar(av.id).catch((err) => console.error(err));
       }
@@ -219,8 +249,9 @@ function renderAvatars(): void {
   }
 }
 
-function syncSkillButtonLabels(): void {
+function syncHeroVisuals(): void {
   const av = getAvatarById(selectedAvatar);
+  hudHeroThumb.src = av.portraitUrl;
   skill1Icon.textContent = av.skill1.icon;
   skill1Name.textContent = av.skill1.shortName;
   skill2Icon.textContent = av.skill2.icon;
@@ -367,7 +398,9 @@ function renderHud(hud: HudSnapshot): void {
     ? 'TIME FROZEN'
     : hud.timeSafePaused
       ? 'SAFE ZONE'
-      : '剩餘時間';
+      : 'REMAINING TIME';
+
+  timeStopVignette.classList.toggle('hidden', !hud.timeStopActive);
 
   hudRoom.textContent =
     hud.zeroDepth > 0
@@ -379,13 +412,11 @@ function renderHud(hud: HudSnapshot): void {
     hud.enemiesRemaining > 0 ? `剩餘敵人 ${hud.enemiesRemaining}` : '傳送門已開啟';
   hudGold.textContent = `◆ ${hud.gold}`;
 
-  // Equipped weapon pill
   const wSpec = WEAPONS[hud.equippedWeapon.weaponId];
   hudWeaponPill.textContent = `${wSpec.icon} ${hud.equippedWeapon.name}`;
   hudWeaponPill.style.borderColor = hud.equippedWeapon.rarityColorHex;
   hudWeaponPill.style.color = hud.equippedWeapon.rarityColorHex;
 
-  // HP + Shield
   hudHpRow.innerHTML = '';
   for (let i = 0; i < hud.maxHp; i += 1) {
     const pip = document.createElement('span');
@@ -398,12 +429,10 @@ function renderHud(hud: HudSnapshot): void {
     hudHpRow.appendChild(spip);
   }
 
-  // XP bar
   const xpPct = Math.min(100, Math.round((hud.xp / Math.max(1, hud.xpNeeded)) * 100));
   hudXpFill.style.width = `${xpPct}%`;
   hudXpText.textContent = `LV.${hud.level} ・ ${hud.score.toLocaleString()} PTS`;
 
-  // Boss HP Bar
   if (hud.bossName) {
     bossHpName.textContent = hud.bossName;
     bossHpFill.style.width = `${Math.round(hud.bossHpRatio * 100)}%`;
@@ -412,7 +441,6 @@ function renderHud(hud: HudSnapshot): void {
     bossHpWrap.classList.add('hidden');
   }
 
-  // Skill 1 & Skill 2 cooldowns
   const s1Cooling = hud.skill1CdSec > 0.05;
   btnSkill1.classList.toggle('cooling', s1Cooling);
   skill1CdEl.classList.toggle('hidden', !s1Cooling);
@@ -423,11 +451,9 @@ function renderHud(hud: HudSnapshot): void {
   skill2CdEl.classList.toggle('hidden', !s2Cooling);
   if (s2Cooling) skill2CdEl.textContent = hud.skill2CdSec.toFixed(1);
 
-  // Dash cooldown
   btnDash.classList.toggle('cooling', hud.dashCdRatio > 0);
   dashCdText.textContent = hud.dashCdRatio > 0 ? `${Math.ceil(hud.dashCdRatio * 10) / 10}s` : 'READY';
 
-  // Time Stop ring
   const pct = Math.max(0, Math.min(100, Math.round(hud.timeStopGauge)));
   timeStopRing.style.strokeDasharray = String(RING_CIRCUMFERENCE);
   timeStopRing.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - pct / 100));
@@ -435,7 +461,6 @@ function renderHud(hud: HudSnapshot): void {
   timeStopLabel.textContent = hud.timeStopActive ? '解除' : '時停';
   btnTimeStop.classList.toggle('active', hud.timeStopActive);
 
-  // Banner
   if (hud.bannerText) {
     hudBanner.textContent = hud.bannerText;
     hudBanner.classList.remove('hidden');
@@ -443,7 +468,6 @@ function renderHud(hud: HudSnapshot): void {
     hudBanner.classList.add('hidden');
   }
 
-  // Nearby portal quick-enter button
   if (hud.nearbyPortal) {
     btnEnterPortal.textContent = `進入傳送門：${hud.nearbyPortal.icon} ${hud.nearbyPortal.title}`;
     portalPromptWrap.classList.remove('hidden');
@@ -517,9 +541,7 @@ function showShopModal(items: ShopItem[], gold: number, rerollCost: number): voi
     btn.className = 'upgrade-buy-btn';
     btn.disabled = item.sold || gold < item.cost;
     btn.textContent = item.sold ? '已售出' : `購買 (◆ ${item.cost})`;
-    btn.addEventListener('click', () => {
-      engine.buyShopItem(item.id);
-    });
+    btn.addEventListener('click', () => engine.buyShopItem(item.id));
     card.appendChild(btn);
     shopItemsGrid.appendChild(card);
   }
@@ -557,6 +579,8 @@ function showRunOverModal(summary: RunSummary): void {
   lastRunSaved = false;
 
   hudEl.classList.add('hidden');
+  timeStopVignette.classList.add('hidden');
+  cutInOverlay.classList.add('hidden');
   lootModal.classList.add('hidden');
   shopModal.classList.add('hidden');
   chipModal.classList.add('hidden');
@@ -616,7 +640,7 @@ function setGoStatus(text: string, isError = false, withStandaloneLink = false):
     link.href = getStandaloneUrl();
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
-    link.style.color = '#fde047';
+    link.style.color = '#facc15';
     link.style.marginLeft = '6px';
     link.textContent = '在瀏覽器中開啟登入';
     goStatus.appendChild(link);
@@ -633,16 +657,17 @@ async function handleManualSignIn(): Promise<void> {
   }
 }
 
-// Initialize Three.js 2.5D Voxel Dungeon Engine
+// Initialize 45° Isometric Voxel Lab Engine
 const engine = new ZeroSecond3DEngine(gameRoot, {
   onHudUpdate: renderHud,
+  onCutIn: triggerCutInBanner,
   onLevelUpChoices: showChipChoices,
   onWeaponLootPrompt: showWeaponLootPrompt,
   onShopOpen: showShopModal,
   onRunOver: showRunOverModal,
 });
 
-// Dedicated Left-Thumb Virtual Joystick (Multi-Touch Safe for Portrait Two-Thumb!)
+// Dedicated Left-Thumb Virtual Joystick
 let activeJoyPointerId: number | null = null;
 let joyCenterX = 0;
 let joyCenterY = 0;
@@ -690,34 +715,28 @@ const resetJoy = (e: PointerEvent) => {
 joystickZone.addEventListener('pointerup', resetJoy);
 joystickZone.addEventListener('pointercancel', resetJoy);
 
-// Right-Thumb Action Buttons (Multi-Touch Safe!)
+// Right-Thumb Action Buttons
 btnTimeStop.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
   engine.toggleTimeStop();
 });
-
 btnDash.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
   engine.triggerDash();
 });
-
 btnSkill1.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
   engine.triggerSkill1();
 });
-
 btnSkill2.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   e.stopPropagation();
   engine.triggerSkill2();
 });
-
-btnEnterPortal.addEventListener('click', () => {
-  engine.enterNearbyPortal();
-});
+btnEnterPortal.addEventListener('click', () => engine.enterNearbyPortal());
 
 // Auth & Scoped Firestore Subscriptions
 watchAuthState((user) => {
@@ -755,7 +774,7 @@ watchAuthState((user) => {
       selectedAvatar = profile.selectedAvatar;
       renderProfileStrip();
       renderAvatars();
-      syncSkillButtonLabels();
+      syncHeroVisuals();
       renderUpgrades();
     },
     (err) => {
@@ -782,7 +801,6 @@ watchAuthState((user) => {
   );
 });
 
-// Tab switching
 document.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     const target = btn.dataset.tab;
@@ -793,7 +811,6 @@ document.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((btn) => {
   });
 });
 
-// UI Button Events
 btnSignIn.addEventListener('click', handleManualSignIn);
 btnSignOut.addEventListener('click', async () => {
   await signOutUser();
@@ -801,7 +818,7 @@ btnSignOut.addEventListener('click', async () => {
 
 btnStartGame.addEventListener('click', () => {
   soundEngine.init();
-  syncSkillButtonLabels();
+  syncHeroVisuals();
   hangarOverlay.classList.add('hidden');
   gameOverModal.classList.add('hidden');
   hudEl.classList.remove('hidden');
@@ -838,18 +855,13 @@ btnSalvageLoot.addEventListener('click', () => {
   engine.salvagePendingWeapon();
 });
 
-btnRerollShop.addEventListener('click', () => {
-  engine.rerollShop();
-});
-
+btnRerollShop.addEventListener('click', () => engine.rerollShop());
 btnLeaveShop.addEventListener('click', () => {
   shopModal.classList.add('hidden');
   engine.closeShopAndContinue();
 });
 
-btnRerollChips.addEventListener('click', () => {
-  engine.rerollChipChoices();
-});
+btnRerollChips.addEventListener('click', () => engine.rerollChipChoices());
 
 btnSaveRun.addEventListener('click', async () => {
   if (!lastRunSummary || lastRunSaved) return;
@@ -901,7 +913,7 @@ btnAiAdvice.addEventListener('click', async () => {
 btnPlayAgain.addEventListener('click', () => {
   gameOverModal.classList.add('hidden');
   hudEl.classList.remove('hidden');
-  syncSkillButtonLabels();
+  syncHeroVisuals();
   engine.startNewRun(selectedAvatar, currentProfile);
 });
 
@@ -915,10 +927,9 @@ btnBackHangar.addEventListener('click', () => {
   renderTacticsLogs();
 });
 
-// Initial Render
 renderProfileStrip();
 renderAvatars();
-syncSkillButtonLabels();
+syncHeroVisuals();
 renderUpgrades();
 renderLeaderboard();
 renderTacticsLogs();

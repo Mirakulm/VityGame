@@ -25,8 +25,17 @@ import {
   createLootBeam,
   createPortalGate,
   createRoomEnvironment,
-  createWeaponMesh,
+  getAnimeSlashTexture,
+  getHazardWarningTexture,
 } from './VoxelFactory';
+
+export interface CutInEvent {
+  avatarId: AvatarId;
+  portraitUrl: string;
+  accentHex: string;
+  skillLabel: string;
+  quote: string;
+}
 
 export interface HudSnapshot {
   timeRemaining: number;
@@ -73,6 +82,7 @@ export interface ShopItem {
 
 export interface EngineCallbacks {
   onHudUpdate: (hud: HudSnapshot) => void;
+  onCutIn: (event: CutInEvent) => void;
   onLevelUpChoices: (choices: TechChipSpec[], rerollCost: number, currentGold: number) => void;
   onWeaponLootPrompt: (dropped: WeaponInstance, current: WeaponInstance, salvageGold: number) => void;
   onShopOpen: (items: ShopItem[], gold: number, rerollCost: number) => void;
@@ -185,8 +195,7 @@ interface TransientFx {
   life: number;
   maxLife: number;
   expandRate?: number;
-  spinY?: number;
-  riseY?: number;
+  spinZ?: number;
 }
 
 interface FloatingTextItem {
@@ -220,22 +229,22 @@ export class ZeroSecond3DEngine {
   private lastFrameTime = 0;
   private nextEntityId = 1;
 
-  // Game State
   private avatar: AvatarSpec = getAvatarById('chrono');
   private equippedWeapon: WeaponInstance = rollWeaponLoot('chrono_twinblade', 1, 0, 'common');
   private metaLevels = { maxTimeLevel: 0, damageLevel: 0, stopGaugeLevel: 0, goldBoostLevel: 0 };
 
   private isPlaying = false;
   private isPaused = false;
-  private modalLock = false; // chip picker, loot compare, or shop open
+  private modalLock = false;
   private hitstopTimer = 0;
   private shakeTimer = 0;
   private shakeStrength = 0;
 
   // Hero spatial & combat state
-  private px = 0;
-  private pz = 5.4;
-  private facing = -Math.PI / 2; // facing north (-Z)
+  private px = 3.5;
+  private pz = 4.5;
+  private facing = -Math.PI * 0.75; // facing Northwest into room
+  private facingScreenLeft = false;
   private walkCycle = 0;
   private swingAnim = 0;
   private hp = 5;
@@ -244,17 +253,15 @@ export class ZeroSecond3DEngine {
   private invulnTimer = 0;
   private dashTimer = 0;
   private dashCooldown = 0;
-  private dashMaxCooldown = 1.45;
-  private dashDirX = 0;
-  private dashDirZ = -1;
+  private dashMaxCooldown = 1.4;
+  private dashDirX = -0.707;
+  private dashDirZ = -0.707;
 
-  // Skills & Attack
   private attackTimer = 0;
   private skill1Cd = 0;
   private skill2Cd = 0;
   private comboStep = 0;
 
-  // Core Time-Stop & Room state
   private timeRemaining = 30;
   private maxTime = 30;
   private timeStopActive = false;
@@ -273,7 +280,7 @@ export class ZeroSecond3DEngine {
   private score = 0;
   private level = 1;
   private xp = 0;
-  private xpNeeded = 60;
+  private xpNeeded = 55;
   private collectedChips: string[] = [];
   private chipCounts: Record<string, number> = {};
   private rerollCountThisLevel = 0;
@@ -281,7 +288,6 @@ export class ZeroSecond3DEngine {
   private shopRerollCount = 0;
   private pendingLoot: GroundLoot3D | null = null;
 
-  // Entities
   private enemies: EnemyEntity[] = [];
   private telegraphs: DangerTelegraph[] = [];
   private projectiles: Projectile3D[] = [];
@@ -296,7 +302,6 @@ export class ZeroSecond3DEngine {
   private bannerTimer = 0;
   private hudEmitTimer = 0;
 
-  // Input state
   private joyX = 0;
   private joyY = 0;
   private keys = new Set<string>();
@@ -307,51 +312,56 @@ export class ZeroSecond3DEngine {
     this.callbacks = callbacks;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x060913);
-    this.scene.fog = new THREE.Fog(0x060913, 30, 62);
+    this.scene.background = new THREE.Color(0x050811);
+    this.scene.fog = new THREE.Fog(0x050811, 34, 72);
 
-    this.camera = new THREE.PerspectiveCamera(35, Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight), 0.1, 120);
+    this.camera = new THREE.PerspectiveCamera(
+      32,
+      Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
+      0.1,
+      140
+    );
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    this.renderer.setSize(
+      container.clientWidth || window.innerWidth,
+      container.clientHeight || window.innerHeight
+    );
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
 
-    // Projected 3D->2D HTML label layer
     this.overlayLayer = document.createElement('div');
     this.overlayLayer.className = 'world-overlay-layer';
     container.appendChild(this.overlayLayer);
 
-    // Lighting
-    this.hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x0f172a, 0.95);
+    // Bright, crisp sci-fi lab lighting (matching ref1 & ref2 readability!)
+    this.hemiLight = new THREE.HemisphereLight(0xcffafe, 0x1e293b, 1.35);
     this.scene.add(this.hemiLight);
 
-    this.dirLight = new THREE.DirectionalLight(0xf8fafc, 1.35);
-    this.dirLight.position.set(10, 22, 12);
+    this.dirLight = new THREE.DirectionalLight(0xfffbeb, 1.5);
+    this.dirLight.position.set(14, 24, 16);
     this.dirLight.castShadow = true;
     this.dirLight.shadow.mapSize.set(1024, 1024);
     this.dirLight.shadow.camera.near = 2;
-    this.dirLight.shadow.camera.far = 55;
-    this.dirLight.shadow.camera.left = -16;
-    this.dirLight.shadow.camera.right = 16;
-    this.dirLight.shadow.camera.top = 16;
-    this.dirLight.shadow.camera.bottom = -16;
+    this.dirLight.shadow.camera.far = 65;
+    this.dirLight.shadow.camera.left = -18;
+    this.dirLight.shadow.camera.right = 18;
+    this.dirLight.shadow.camera.top = 18;
+    this.dirLight.shadow.camera.bottom = -18;
     this.scene.add(this.dirLight);
 
-    this.heroLight = new THREE.PointLight(0x22d3ee, 1.8, 12);
-    this.heroLight.position.set(0, 2.5, 4);
+    this.heroLight = new THREE.PointLight(0x22d3ee, 2.2, 14);
+    this.heroLight.position.set(0, 3, 0);
     this.scene.add(this.heroLight);
 
-    // Build an attractive idle background room right behind the Hangar UI
     const previewEnv = createRoomEnvironment(1, 'combat', 0);
     this.roomGroup = previewEnv.group;
     this.scene.add(this.roomGroup);
     this.updateCamera(0.016, true);
 
     this.bindKeyboard();
-
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
 
@@ -412,7 +422,7 @@ export class ZeroSecond3DEngine {
     this.invulnTimer = 0.8;
     this.dashTimer = 0;
     this.dashCooldown = 0;
-    this.dashMaxCooldown = this.avatar.id === 'sakura' ? 1.1 : 1.45;
+    this.dashMaxCooldown = this.avatar.id === 'sakura' ? 1.1 : 1.4;
     this.skill1Cd = 0;
     this.skill2Cd = 0;
 
@@ -433,10 +443,7 @@ export class ZeroSecond3DEngine {
     this.collectedChips = [];
     this.chipCounts = {};
 
-    // Rebuild 3D Hero Rig
-    if (this.heroRig) {
-      this.scene.remove(this.heroRig.root);
-    }
+    if (this.heroRig) this.scene.remove(this.heroRig.root);
     this.heroRig = createHeroVoxelRig(this.avatar.id, this.equippedWeapon.weaponId);
     this.scene.add(this.heroRig.root);
     this.heroLight.color.setHex(this.avatar.accentColor);
@@ -455,34 +462,30 @@ export class ZeroSecond3DEngine {
     this.timeStopActive = false;
     this.applyChronoLighting(false);
 
-    if (this.roomGroup) {
-      this.scene.remove(this.roomGroup);
-    }
+    if (this.roomGroup) this.scene.remove(this.roomGroup);
     const built = createRoomEnvironment(this.roomNumber, type, this.zeroDepth);
     this.roomGroup = built.group;
     this.obstacles = built.obstacles;
     this.scene.add(this.roomGroup);
 
-    // Spawn player near south entrance
-    this.px = 0;
-    this.pz = ROOM_HALF_D - 1.8;
-    this.facing = -Math.PI / 2;
+    // Spawn near Southeast entrance facing Northwest into the isometric lab!
+    this.px = 4.2;
+    this.pz = 4.8;
+    this.facing = -Math.PI * 0.75;
     this.invulnTimer = 0.8;
-    if (this.heroRig) {
-      this.heroRig.root.position.set(this.px, 0, this.pz);
-    }
+    if (this.heroRig) this.heroRig.root.position.set(this.px, 0, this.pz);
     this.updateCamera(0.016, true);
 
     const meta = ROOM_META[type];
     if (type === 'shop') {
       this.roomCleared = true;
-      this.showBanner(`ROOM ${this.roomNumber}・艾昂補給站（倒數安全暫停）`, 2.4);
+      this.showBanner(`ROOM ${this.roomNumber}・艾昂補給站（倒數暫停）`, 2.2);
       this.openShopRoom();
     } else if (type === 'boss') {
       this.pendingSpawns = 0;
-      this.spawnEnemy('boss', 0, -3.4);
-      this.spawnEnemy('striker', -5, -4);
-      this.spawnEnemy('striker', 5, -4);
+      this.spawnEnemy('boss', -2.5, -2.5);
+      this.spawnEnemy('striker', -5.5, 1.5);
+      this.spawnEnemy('striker', 1.5, -5.5);
       soundEngine.play('boss');
       this.showBanner(
         this.zeroDepth > 0
@@ -497,11 +500,11 @@ export class ZeroSecond3DEngine {
           : 5 + Math.min(8, Math.floor(this.roomNumber * 0.85));
       const initialBurst = Math.min(4, baseCount);
       this.pendingSpawns = baseCount - initialBurst;
-      this.spawnDelay = 1.6;
+      this.spawnDelay = 1.5;
       for (let i = 0; i < initialBurst; i += 1) {
         this.spawnRoomEnemy(type === 'elite');
       }
-      this.showBanner(`ROOM ${this.roomNumber}・${meta.title}`, 1.9);
+      this.showBanner(`ROOM ${this.roomNumber}・${meta.title}`, 1.8);
     }
 
     this.emitHud();
@@ -546,7 +549,7 @@ export class ZeroSecond3DEngine {
         id: 'shop_time',
         kind: 'time',
         title: '⏳ 壓縮時間膠囊 (+12.0s)',
-        description: '立即補充 12.0 秒倒數時間，大幅降低高層時間壓力。',
+        description: '立即補充 12.0 秒倒數時間。',
         cost: 45,
         sold: false,
       },
@@ -597,9 +600,7 @@ export class ZeroSecond3DEngine {
 
   public closeShopAndContinue(): void {
     this.modalLock = false;
-    if (this.portals.length === 0) {
-      this.spawnNextPortals();
-    }
+    if (this.portals.length === 0) this.spawnNextPortals();
     this.emitHud();
   }
 
@@ -639,18 +640,10 @@ export class ZeroSecond3DEngine {
 
     this.dashTimer = 0.18;
     this.dashCooldown = this.dashMaxCooldown;
-    this.invulnTimer = Math.max(this.invulnTimer, 0.32);
+    this.invulnTimer = Math.max(this.invulnTimer, 0.34);
     soundEngine.play('dash');
 
-    // 3D voxel afterimage cube
-    const ghost = new THREE.Mesh(
-      unitCubeGeo,
-      new THREE.MeshBasicMaterial({ color: this.avatar.accentColor, transparent: true, opacity: 0.6 })
-    );
-    ghost.scale.set(0.85, 1.5, 0.65);
-    ghost.position.set(this.px, 0.85, this.pz);
-    this.scene.add(ghost);
-    this.fxList.push({ mesh: ghost, life: 0.25, maxLife: 0.25 });
+    this.spawnRingFx(this.px, this.pz, this.avatar.accentColor, 2.2, 0.22);
   }
 
   public triggerSkill1(): void {
@@ -659,7 +652,7 @@ export class ZeroSecond3DEngine {
     this.skill1Cd = this.avatar.skill1.cooldownSec * cdMult;
     soundEngine.play('skill');
 
-    const nearest = this.findNearestEnemy(this.px, this.pz, 14);
+    const nearest = this.findNearestEnemy(this.px, this.pz, 15);
     if (nearest) {
       this.facing = Math.atan2(nearest.z - this.pz, nearest.x - this.px);
     }
@@ -667,39 +660,43 @@ export class ZeroSecond3DEngine {
     const baseDmg = this.getEffectiveWeaponDamage();
 
     if (this.avatar.id === 'chrono' || this.avatar.id === 'sakura') {
-      // High-speed Blink / Iaido Piercing Dash Slash!
       const isSakura = this.avatar.id === 'sakura';
-      const dashDist = isSakura ? 6.4 : 5.8;
+      const dashDist = isSakura ? 6.6 : 6.0;
       const startX = this.px;
       const startZ = this.pz;
-      const dirX = Math.cos(this.facing);
-      const dirZ = Math.sin(this.facing);
-      const endPos = this.stepWithCollisions(startX, startZ, dirX * dashDist, dirZ * dashDist);
+      const endPos = this.stepWithCollisions(
+        startX,
+        startZ,
+        Math.cos(this.facing) * dashDist,
+        Math.sin(this.facing) * dashDist
+      );
       this.px = endPos.x;
       this.pz = endPos.z;
-      this.invulnTimer = Math.max(this.invulnTimer, 0.35);
+      this.invulnTimer = Math.max(this.invulnTimer, 0.36);
 
-      // Glowing 3D slash ribbon along path
-      const segLen = Math.max(1.2, Math.hypot(this.px - startX, this.pz - startZ));
+      // Blazing anime dash ribbon + crescent burst!
+      const segLen = Math.max(1.4, Math.hypot(this.px - startX, this.pz - startZ));
       const ribbon = new THREE.Mesh(
         unitCubeGeo,
         new THREE.MeshBasicMaterial({
-          color: isSakura ? 0xfb7185 : 0x22d3ee,
+          color: isSakura ? 0xf472b6 : 0x22d3ee,
           transparent: true,
-          opacity: 0.88,
+          opacity: 0.92,
         })
       );
-      ribbon.scale.set(segLen, 0.22, isSakura ? 1.5 : 1.15);
-      ribbon.position.set((startX + this.px) / 2, 0.95, (startZ + this.pz) / 2);
+      ribbon.scale.set(segLen, 0.25, isSakura ? 1.8 : 1.35);
+      ribbon.position.set((startX + this.px) / 2, 1.0, (startZ + this.pz) / 2);
       ribbon.rotation.y = -this.facing;
       this.scene.add(ribbon);
-      this.fxList.push({ mesh: ribbon, life: 0.3, maxLife: 0.3 });
+      this.fxList.push({ mesh: ribbon, life: 0.32, maxLife: 0.32 });
 
-      const skillDmg = Math.round(baseDmg * (isSakura ? 2.45 : 2.15));
+      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, isSakura ? 0xf472b6 : 0x22d3ee, 7.6);
+
+      const skillDmg = Math.round(baseDmg * (isSakura ? 2.55 : 2.25));
       let hitCount = 0;
       for (const e of [...this.enemies]) {
         const dLine = this.pointToSegmentDist(e.x, e.z, startX, startZ, this.px, this.pz);
-        if (dLine <= e.radius + (isSakura ? 1.65 : 1.4)) {
+        if (dLine <= e.radius + (isSakura ? 1.9 : 1.55)) {
           hitCount += 1;
           if (isSakura) e.bleedStacks = Math.min(25, e.bleedStacks + 4);
           this.applyHitToEnemy(e, skillDmg, true, 3.2, isSakura ? '緋櫻居合!' : '裂空閃斬!');
@@ -707,24 +704,23 @@ export class ZeroSecond3DEngine {
       }
       if (hitCount > 0) {
         this.triggerHitstop(0.055);
-        this.triggerShake(0.18, 0.28);
+        this.triggerShake(0.2, 0.3);
       }
     } else {
-      // Gilded Gunslinger: 7-shot Golden Fan-Fire (suspends in Time Stop!)
       const fanCount = 7 + (this.chipCounts.multi_shot || 0) * 2;
       for (let i = 0; i < fanCount; i += 1) {
         const spread = (i - (fanCount - 1) / 2) * 0.14;
         this.spawnPlayerBullet(
           this.facing + spread,
-          Math.round(baseDmg * 1.45),
-          21,
-          0xf59e0b,
+          Math.round(baseDmg * 1.5),
+          22,
+          0xfacc15,
           true,
           this.timeStopActive,
           true
         );
       }
-      this.triggerShake(0.12, 0.16);
+      this.triggerShake(0.14, 0.18);
     }
     this.emitHud();
   }
@@ -735,53 +731,57 @@ export class ZeroSecond3DEngine {
     this.skill2Cd = this.avatar.skill2.cooldownSec * cdMult;
     soundEngine.play('heavySlam');
 
+    // Trigger Anime Cut-In Portrait Banner!
+    this.callbacks.onCutIn({
+      avatarId: this.avatar.id,
+      portraitUrl: this.avatar.portraitUrl,
+      accentHex: this.avatar.accentHex,
+      skillLabel: `HYPER SKILL・${this.avatar.skill2.name}`,
+      quote: this.avatar.cutInSkill2Quote,
+    });
+
     const baseDmg = this.getEffectiveWeaponDamage();
 
     if (this.avatar.id === 'chrono') {
-      // Gravity Time-Collapse Nova: pulls enemies & wipes nearby telegraphs!
-      const radius = 6.2;
-      this.spawnRingFx(this.px, this.pz, 0x22d3ee, radius, 0.42);
-      const dmg = Math.round(baseDmg * 2.9);
+      const radius = 6.5;
+      this.spawnRingFx(this.px, this.pz, 0x22d3ee, radius, 0.45);
+      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, 0x22d3ee, 10.5);
+      const dmg = Math.round(baseDmg * 3.0);
       for (const e of [...this.enemies]) {
         const dist = Math.hypot(e.x - this.px, e.z - this.pz);
         if (dist <= radius + e.radius) {
-          // Pull slightly inward for combo grouping
           if (!this.timeStopActive && dist > 1.8) {
-            const pullAngle = Math.atan2(this.pz - e.z, this.px - e.x);
-            e.x += Math.cos(pullAngle) * 1.4;
-            e.z += Math.sin(pullAngle) * 1.4;
+            const pull = Math.atan2(this.pz - e.z, this.px - e.x);
+            e.x += Math.cos(pull) * 1.5;
+            e.z += Math.sin(pull) * 1.5;
           }
           e.chronoMarks += 2;
-          this.applyHitToEnemy(e, dmg, true, 1.5, '重力塌縮!');
+          this.applyHitToEnemy(e, dmg, true, 1.8, '重力塌縮!');
         }
       }
-      // Cancel enemy telegraphs inside domain
       this.clearTelegraphsInRadius(this.px, this.pz, radius);
-      this.triggerHitstop(0.065);
-      this.triggerShake(0.24, 0.35);
+      this.triggerHitstop(0.07);
+      this.triggerShake(0.26, 0.36);
     } else if (this.avatar.id === 'sakura') {
-      // Thousand Blossom Tempest: 360° cyclone multi-slash
-      const radius = 5.6;
-      for (let k = 0; k < 3; k += 1) {
-        this.spawnRingFx(this.px, this.pz, k === 1 ? 0xffffff : 0xfb7185, radius * (0.7 + k * 0.18), 0.36);
-      }
-      const dmg = Math.round(baseDmg * 3.15);
+      const radius = 6.0;
+      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, 0xf472b6, 11.2);
+      this.spawnAnimeSlashFx(this.px, this.pz, this.facing + Math.PI, 0xfacc15, 10.2);
+      this.spawnRingFx(this.px, this.pz, 0xf472b6, radius, 0.42);
+      const dmg = Math.round(baseDmg * 3.25);
       for (const e of [...this.enemies]) {
         const dist = Math.hypot(e.x - this.px, e.z - this.pz);
         if (dist <= radius + e.radius) {
           e.bleedStacks = Math.min(25, e.bleedStacks + 5);
           const bleedExtra = Math.round(e.bleedStacks * baseDmg * 0.35);
-          this.applyHitToEnemy(e, dmg + bleedExtra, true, 3.8, '千櫻亂舞!');
+          this.applyHitToEnemy(e, dmg + bleedExtra, true, 4.0, '千櫻亂舞!');
         }
       }
-      this.triggerHitstop(0.07);
-      this.triggerShake(0.26, 0.38);
+      this.triggerHitstop(0.075);
+      this.triggerShake(0.28, 0.4);
     } else {
-      // Gilded Gunslinger: 5 Orbital Gold Laser Pillars from above!
       const targets = [...this.enemies]
         .sort((a, b) => Math.hypot(a.x - this.px, a.z - this.pz) - Math.hypot(b.x - this.px, b.z - this.pz))
         .slice(0, 5);
-
       const strikePoints: { x: number; z: number }[] = targets.map((t) => ({ x: t.x, z: t.z }));
       while (strikePoints.length < 5) {
         const a = (strikePoints.length / 5) * Math.PI * 2;
@@ -790,26 +790,25 @@ export class ZeroSecond3DEngine {
           z: THREE.MathUtils.clamp(this.pz + Math.sin(a) * 4.2, -ROOM_HALF_D + 1, ROOM_HALF_D - 1),
         });
       }
-
-      const dmg = Math.round(baseDmg * 3.1);
+      const dmg = Math.round(baseDmg * 3.2);
       for (const pt of strikePoints) {
         const pillar = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.95, 1.15, 14, 14),
-          new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.82 })
+          new THREE.CylinderGeometry(1.0, 1.25, 16, 14),
+          new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.85 })
         );
-        pillar.position.set(pt.x, 7, pt.z);
+        pillar.position.set(pt.x, 8, pt.z);
         this.scene.add(pillar);
-        this.fxList.push({ mesh: pillar, life: 0.38, maxLife: 0.38 });
-        this.spawnRingFx(pt.x, pt.z, 0xf59e0b, 2.6, 0.36);
+        this.fxList.push({ mesh: pillar, life: 0.4, maxLife: 0.4 });
+        this.spawnRingFx(pt.x, pt.z, 0xfacc15, 2.8, 0.38);
 
         for (const e of [...this.enemies]) {
-          if (Math.hypot(e.x - pt.x, e.z - pt.z) <= 2.7 + e.radius) {
-            this.applyHitToEnemy(e, dmg, true, 2.5, '軌道轟炸!');
+          if (Math.hypot(e.x - pt.x, e.z - pt.z) <= 2.9 + e.radius) {
+            this.applyHitToEnemy(e, dmg, true, 2.8, '軌道轟炸!');
           }
         }
       }
-      this.triggerHitstop(0.065);
-      this.triggerShake(0.26, 0.36);
+      this.triggerHitstop(0.07);
+      this.triggerShake(0.28, 0.38);
     }
     this.emitHud();
   }
@@ -866,7 +865,7 @@ export class ZeroSecond3DEngine {
     this.pendingLoot = null;
     this.modalLock = false;
     soundEngine.play('pickup');
-    this.spawnFloatingText(this.px, 2.2, this.pz, `分解 +◆ ${salvage}`, '#fbbf24', true);
+    this.spawnFloatingText(this.px, 2.5, this.pz, `分解 +◆ ${salvage}`, '#facc15', 'gold');
     this.emitHud();
   }
 
@@ -877,10 +876,6 @@ export class ZeroSecond3DEngine {
   private equipWeapon(wpn: WeaponInstance): void {
     this.equippedWeapon = wpn;
     if (this.heroRig) {
-      while (this.heroRig.weaponMount.children.length > 0) {
-        this.heroRig.weaponMount.remove(this.heroRig.weaponMount.children[0]);
-      }
-      this.heroRig.weaponMount.add(createWeaponMesh(wpn.weaponId, wpn.rarityColorNum));
       this.heroRig.droneOrbit.visible = wpn.weaponId === 'frost_drones';
     }
   }
@@ -889,9 +884,7 @@ export class ZeroSecond3DEngine {
     if (!this.isPlaying || this.isPaused || this.modalLock || this.portals.length === 0) return;
     const near = this.findNearbyPortal();
     if (!near) return;
-    soundEngine.play('portal');
-    this.roomNumber += 1;
-    this.loadRoom(near.roomType);
+    this.enterPortalByIndex(near.index);
   }
 
   public enterPortalByIndex(idx: number): void {
@@ -907,14 +900,22 @@ export class ZeroSecond3DEngine {
     this.timeStopActive = true;
     soundEngine.play('timeStop');
     this.applyChronoLighting(true);
-    this.spawnRingFx(this.px, this.pz, 0xfbbf24, 14, 0.48);
+    this.spawnRingFx(this.px, this.pz, 0xfacc15, 16, 0.5);
 
-    // Freeze enemies visually in crystalline indigo-silver
+    // Dramatic Anime Cut-In Portrait Banner!
+    this.callbacks.onCutIn({
+      avatarId: this.avatar.id,
+      portraitUrl: this.avatar.portraitUrl,
+      accentHex: '#facc15',
+      skillLabel: 'TIME STOP・零秒領域',
+      quote: this.avatar.cutInTimeStopQuote,
+    });
+
     for (const e of this.enemies) {
       e.rig.materials.forEach((m) => {
         m.color.setHex(0x94a3b8);
         m.emissive.setHex(0x38bdf8);
-        m.emissiveIntensity = 0.32;
+        m.emissiveIntensity = 0.36;
       });
     }
     this.emitHud();
@@ -926,7 +927,6 @@ export class ZeroSecond3DEngine {
     soundEngine.play('timeResume');
     this.applyChronoLighting(false);
 
-    // Restore enemy colors
     for (const e of this.enemies) {
       e.rig.materials.forEach((m, idx) => {
         m.color.setHex(e.rig.baseColors[idx]);
@@ -935,31 +935,28 @@ export class ZeroSecond3DEngine {
       });
     }
 
-    // Release suspended Gilded bullets at 2x speed!
     for (const p of this.projectiles) {
       if (p.suspendedInStop) {
         p.suspendedInStop = false;
-        p.vx *= 1.95;
-        p.vz *= 1.95;
+        p.vx *= 2.0;
+        p.vz *= 2.0;
         p.damage = Math.round(p.damage * 1.45);
       }
     }
 
-    // Chrono Nova burst (Chrono Walker innate OR chrono_nova chip)
     const novaStacks = (this.avatar.id === 'chrono' ? 1 : 0) + (this.chipCounts.chrono_nova || 0);
     if (novaStacks > 0) {
-      const novaRadius = 5.4 + novaStacks * 1.5;
-      const novaDmg = Math.round(this.getEffectiveWeaponDamage() * (2.0 + novaStacks * 0.9));
-      this.spawnRingFx(this.px, this.pz, 0x22d3ee, novaRadius, 0.4);
+      const novaRadius = 5.8 + novaStacks * 1.6;
+      const novaDmg = Math.round(this.getEffectiveWeaponDamage() * (2.1 + novaStacks * 0.9));
+      this.spawnRingFx(this.px, this.pz, 0x22d3ee, novaRadius, 0.42);
       this.clearTelegraphsInRadius(this.px, this.pz, novaRadius);
       for (const e of [...this.enemies]) {
         if (Math.hypot(e.x - this.px, e.z - this.pz) <= novaRadius + e.radius) {
-          this.damageEnemy(e, novaDmg, true, 4.5, '時空崩解!');
+          this.damageEnemy(e, novaDmg, true, 4.8, '時空崩解!');
         }
       }
     }
 
-    // Detonate ALL stacked Chrono Marks & Bleed stacks simultaneously!
     const affixTimeStopBonus = this.equippedWeapon.affixes.reduce(
       (s, a) => s + (a.timeStopBonusPct || 0),
       0
@@ -969,7 +966,7 @@ export class ZeroSecond3DEngine {
       if (e.hp <= 0) continue;
       let burst = 0;
       if (e.chronoMarks > 0) {
-        const mult = 1.15 + Math.min(1.6, e.chronoMarks * 0.16) + affixTimeStopBonus;
+        const mult = 1.2 + Math.min(1.6, e.chronoMarks * 0.16) + affixTimeStopBonus;
         burst += Math.round(e.chronoPendingDamage * mult);
         e.chronoMarks = 0;
         e.chronoPendingDamage = 0;
@@ -981,35 +978,34 @@ export class ZeroSecond3DEngine {
       }
       if (burst > 0) {
         detonated = true;
-        this.spawnRingFx(e.x, e.z, 0xfbbf24, 2.4, 0.3);
-        this.damageEnemy(e, burst, true, 5.2, `時空爆發 ${burst}!`);
+        this.spawnRingFx(e.x, e.z, 0xfacc15, 2.8, 0.32);
+        this.damageEnemy(e, burst, true, 5.4, `${(burst * 12).toLocaleString()}!`);
       }
     }
 
     if (detonated || novaStacks > 0) {
-      this.triggerHitstop(0.075);
-      this.triggerShake(0.28, 0.42);
+      this.triggerHitstop(0.08);
+      this.triggerShake(0.3, 0.44);
     }
-
     this.emitHud();
   }
 
   private applyChronoLighting(frozen: boolean): void {
     if (frozen) {
-      this.scene.background = new THREE.Color(0x130b29);
-      this.scene.fog = new THREE.Fog(0x130b29, 26, 56);
+      this.scene.background = new THREE.Color(0x0f0b24);
+      this.scene.fog = new THREE.Fog(0x0f0b24, 28, 60);
       this.hemiLight.color.setHex(0x818cf8);
-      this.hemiLight.intensity = 0.65;
-      this.dirLight.color.setHex(0xc4b5fd);
+      this.hemiLight.intensity = 0.72;
+      this.dirLight.color.setHex(0xa5b4fc);
       this.dirLight.intensity = 0.85;
       if (this.heroRig) this.heroRig.clockHalo.visible = true;
     } else {
-      this.scene.background = new THREE.Color(0x060913);
-      this.scene.fog = new THREE.Fog(0x060913, 30, 62);
-      this.hemiLight.color.setHex(0x93c5fd);
-      this.hemiLight.intensity = 0.95;
-      this.dirLight.color.setHex(0xf8fafc);
-      this.dirLight.intensity = 1.35;
+      this.scene.background = new THREE.Color(0x050811);
+      this.scene.fog = new THREE.Fog(0x050811, 34, 72);
+      this.hemiLight.color.setHex(0xcffafe);
+      this.hemiLight.intensity = 1.35;
+      this.dirLight.color.setHex(0xfffbeb);
+      this.dirLight.intensity = 1.5;
       if (this.heroRig) this.heroRig.clockHalo.visible = false;
     }
   }
@@ -1027,7 +1023,6 @@ export class ZeroSecond3DEngine {
         this.stepSimulation(rawDt);
       }
     } else {
-      // Gentle idle portal/loot animation even when modal is open
       this.animateAmbientObjects(rawDt);
     }
 
@@ -1041,13 +1036,11 @@ export class ZeroSecond3DEngine {
       if (this.bannerTimer <= 0) this.bannerText = null;
     }
 
-    // Skill & Dash cooldowns (still tick during Time Stop so player feels godlike!)
     if (this.invulnTimer > 0) this.invulnTimer -= dt;
     if (this.dashCooldown > 0) this.dashCooldown = Math.max(0, this.dashCooldown - dt);
     if (this.skill1Cd > 0) this.skill1Cd = Math.max(0, this.skill1Cd - dt);
     if (this.skill2Cd > 0) this.skill2Cd = Math.max(0, this.skill2Cd - dt);
 
-    // Core 30.0s Countdown & Time-Stop Gauge
     const timeSafePaused = this.roomType === 'shop' || this.roomCleared;
     if (this.timeStopActive) {
       const eff =
@@ -1059,7 +1052,7 @@ export class ZeroSecond3DEngine {
         this.endTimeStop();
       }
     } else {
-      const recharge = 8.0 + this.metaLevels.stopGaugeLevel * 1.0;
+      const recharge = 8.5 + this.metaLevels.stopGaugeLevel * 1.0;
       this.timeStopGauge = Math.min(100, this.timeStopGauge + recharge * dt);
       if (!timeSafePaused) {
         this.timeRemaining -= dt;
@@ -1071,22 +1064,23 @@ export class ZeroSecond3DEngine {
       }
     }
 
-    // Player Movement & Voxel Animation
+    // Isometric Camera-Aligned Movement!
     let moveSpeed = this.avatar.moveSpeed * (this.timeStopActive ? 1.24 : 1.0);
     let dx = 0;
     let dz = 0;
 
     if (this.dashTimer > 0) {
       this.dashTimer -= dt;
-      moveSpeed = 22.5;
+      moveSpeed = 23.0;
       dx = this.dashDirX * moveSpeed * dt;
       dz = this.dashDirZ * moveSpeed * dt;
     } else {
-      const { mx, mz } = this.getMoveInput();
+      const { mx, mz, screenX } = this.getMoveInput();
       dx = mx * moveSpeed * dt;
       dz = mz * moveSpeed * dt;
       if (Math.hypot(mx, mz) > 0.12) {
         this.facing = Math.atan2(mz, mx);
+        if (Math.abs(screenX) > 0.12) this.facingScreenLeft = screenX < 0;
       }
     }
 
@@ -1095,16 +1089,22 @@ export class ZeroSecond3DEngine {
     this.px = nextPos.x;
     this.pz = nextPos.z;
 
-    // Auto-target nearest enemy within weapon reach (for crisp action feel on portrait phone!)
+    // Auto-target nearest threat in weapon range
     const weaponSpec = WEAPONS[this.equippedWeapon.weaponId];
-    const target = this.findNearestEnemy(this.px, this.pz, weaponSpec.range + 1.4);
+    const target = this.findNearestEnemy(this.px, this.pz, weaponSpec.range + 1.5);
     if (target) {
       const aimAngle = Math.atan2(target.z - this.pz, target.x - this.px);
-      if (movedDist < 0.01 || Math.hypot(target.x - this.px, target.z - this.pz) <= weaponSpec.range + 0.5) {
+      if (movedDist < 0.01 || Math.hypot(target.x - this.px, target.z - this.pz) <= weaponSpec.range + 0.8) {
         this.facing = aimAngle;
+        // Compute screen-horizontal sign on 45° isometric camera (camera-right is (+1, -1))
+        const projRight = (target.x - this.px) - (target.z - this.pz);
+        if (Math.abs(projRight) > 0.2) this.facingScreenLeft = projRight < 0;
       }
       this.attackTimer -= dt * 1000;
-      if (this.attackTimer <= 0 && Math.hypot(target.x - this.px, target.z - this.pz) <= weaponSpec.range + target.radius) {
+      if (
+        this.attackTimer <= 0 &&
+        Math.hypot(target.x - this.px, target.z - this.pz) <= weaponSpec.range + target.radius
+      ) {
         this.attackTimer = this.getEffectiveAttackCooldownMs();
         this.performWeaponAttack(target);
       }
@@ -1112,49 +1112,46 @@ export class ZeroSecond3DEngine {
       this.attackTimer = Math.max(0, this.attackTimer - dt * 1000);
     }
 
-    // Animate 3D Hero Rig
+    // Animate 2.5D Chibi Sprite Hero (lively hop, directional flip & slash lunge!)
     if (this.heroRig) {
       this.heroRig.root.position.set(this.px, 0, this.pz);
-      this.heroRig.body.rotation.y = -this.facing + Math.PI / 2;
+      const flipSign = this.facingScreenLeft ? -1 : 1;
 
       if (movedDist > 0.01) {
-        this.walkCycle += dt * 15;
-        this.heroRig.leftLeg.rotation.x = Math.sin(this.walkCycle) * 0.65;
-        this.heroRig.rightLeg.rotation.x = -Math.sin(this.walkCycle) * 0.65;
-        this.heroRig.body.position.y = Math.abs(Math.sin(this.walkCycle)) * 0.12;
+        this.walkCycle += dt * 16;
+        const hop = Math.abs(Math.sin(this.walkCycle)) * 0.22;
+        this.heroRig.sprite.position.y = 1.52 + hop;
+        this.heroRig.spriteMat.rotation = Math.sin(this.walkCycle) * 0.07;
       } else {
-        this.heroRig.leftLeg.rotation.x *= 0.8;
-        this.heroRig.rightLeg.rotation.x *= 0.8;
-        this.heroRig.body.position.y *= 0.8;
+        this.heroRig.sprite.position.y = 1.52 + Math.sin(performance.now() * 0.005) * 0.05;
+        this.heroRig.spriteMat.rotation *= 0.85;
       }
 
       if (this.swingAnim > 0) {
-        this.swingAnim = Math.max(0, this.swingAnim - dt * 6.5);
-        this.heroRig.rightArm.rotation.x = -1.25 * Math.sin(this.swingAnim * Math.PI);
-        this.heroRig.rightArm.rotation.y = (this.comboStep % 2 === 0 ? 1 : -1) * 0.9 * Math.sin(this.swingAnim * Math.PI);
+        this.swingAnim = Math.max(0, this.swingAnim - dt * 7.5);
+        const punch = 1 + Math.sin(this.swingAnim * Math.PI) * 0.14;
+        this.heroRig.sprite.scale.set(
+          this.heroRig.baseScaleX * flipSign * punch,
+          this.heroRig.baseScaleY * punch,
+          1
+        );
       } else {
-        this.heroRig.rightArm.rotation.x *= 0.8;
-        this.heroRig.rightArm.rotation.y *= 0.8;
+        this.heroRig.sprite.scale.set(this.heroRig.baseScaleX * flipSign, this.heroRig.baseScaleY, 1);
       }
 
-      if (this.heroRig.clockHalo.visible) {
-        this.heroRig.clockHalo.rotation.y += dt * 1.6;
-      }
-      if (this.heroRig.droneOrbit.visible) {
-        this.heroRig.droneOrbit.rotation.y += dt * 2.8;
-      }
+      if (this.heroRig.clockHalo.visible) this.heroRig.clockHalo.rotation.y += dt * 1.8;
+      if (this.heroRig.droneOrbit.visible) this.heroRig.droneOrbit.rotation.y += dt * 3.0;
       this.heroRig.shieldDome.visible = this.shield > 0;
-      this.heroRig.root.visible = !(this.invulnTimer > 0 && Math.floor(this.invulnTimer * 20) % 2 === 0);
+      this.heroRig.sprite.visible = !(this.invulnTimer > 0 && Math.floor(this.invulnTimer * 20) % 2 === 0);
     }
-    this.heroLight.position.set(this.px, 2.8, this.pz);
+    this.heroLight.position.set(this.px, 3.0, this.pz);
 
-    // Room enemy reinforcement spawns (paused in Time Stop!)
     if (!this.timeStopActive && this.pendingSpawns > 0) {
       this.spawnDelay -= dt;
       if (this.spawnDelay <= 0 && this.enemies.length < 7) {
         this.spawnRoomEnemy(this.roomType === 'elite');
         this.pendingSpawns -= 1;
-        this.spawnDelay = 1.45;
+        this.spawnDelay = 1.4;
       }
     }
 
@@ -1177,12 +1174,40 @@ export class ZeroSecond3DEngine {
     }
   }
 
+  // Huge blazing multi-layer anime crescent slash (matching ref2!)
+  private spawnAnimeSlashFx(x: number, z: number, angle: number, colorNum: number, size: number): void {
+    const tex = getAnimeSlashTexture(colorNum);
+    const mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(size, size),
+      new THREE.MeshBasicMaterial({
+        map: tex,
+        transparent: true,
+        opacity: 0.96,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.rotation.z = -angle + (this.comboStep % 2 === 0 ? -0.35 : 0.35);
+    mesh.position.set(x, 1.05, z);
+    this.scene.add(mesh);
+    this.fxList.push({
+      mesh,
+      life: 0.2,
+      maxLife: 0.2,
+      expandRate: 1.5,
+      spinZ: this.comboStep % 2 === 0 ? 5.2 : -5.2,
+    });
+  }
+
   private performWeaponAttack(target: EnemyEntity): void {
     const spec = WEAPONS[this.equippedWeapon.weaponId];
     const baseDmg = this.getEffectiveWeaponDamage();
     const affixCrit = this.equippedWeapon.affixes.reduce((s, a) => s + (a.critPct || 0), 0);
-    const critChance = 0.12 + affixCrit + (this.chipCounts.crit_overdrive || 0) * 0.16 + (this.timeStopActive ? 0.18 : 0);
-    const critMult = 1.7 + (this.chipCounts.crit_overdrive || 0) * 0.4;
+    const critChance =
+      0.14 + affixCrit + (this.chipCounts.crit_overdrive || 0) * 0.16 + (this.timeStopActive ? 0.2 : 0);
+    const critMult = 1.75 + (this.chipCounts.crit_overdrive || 0) * 0.4;
     const extraShots = this.chipCounts.multi_shot || 0;
 
     this.swingAnim = 1.0;
@@ -1192,21 +1217,7 @@ export class ZeroSecond3DEngine {
       const isHeavy = spec.id === 'breaker_greatsword';
       soundEngine.play(isHeavy ? 'heavySlam' : 'slash');
 
-      // 3D glowing curved slash arc mesh!
-      const arcMesh = new THREE.Mesh(
-        new THREE.RingGeometry(spec.range * 0.42, spec.range * 0.96, 18, 1, -spec.arcRad / 2, spec.arcRad),
-        new THREE.MeshBasicMaterial({
-          color: spec.color,
-          side: THREE.DoubleSide,
-          transparent: true,
-          opacity: 0.84,
-        })
-      );
-      arcMesh.rotation.x = -Math.PI / 2;
-      arcMesh.rotation.z = -this.facing;
-      arcMesh.position.set(this.px, 0.92, this.pz);
-      this.scene.add(arcMesh);
-      this.fxList.push({ mesh: arcMesh, life: 0.16, maxLife: 0.16, expandRate: 1.8 });
+      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, spec.color, spec.range * 1.95);
 
       let hitAny = false;
       for (const e of [...this.enemies]) {
@@ -1214,31 +1225,30 @@ export class ZeroSecond3DEngine {
         if (dist <= spec.range + e.radius) {
           const ang = Math.atan2(e.z - this.pz, e.x - this.px);
           const diff = Math.abs(Math.atan2(Math.sin(ang - this.facing), Math.cos(ang - this.facing)));
-          if (diff <= spec.arcRad * 0.62 || dist < 1.8) {
+          if (diff <= spec.arcRad * 0.65 || dist < 2.0) {
             const isCrit = Math.random() < critChance;
-            const comboMult = this.comboStep === 2 ? 1.25 : 1.0;
+            const comboMult = this.comboStep === 2 ? 1.28 : 1.0;
             const dmg = Math.round(baseDmg * comboMult * (isCrit ? critMult : 1));
             if (spec.id === 'sakura_katana') e.bleedStacks = Math.min(25, e.bleedStacks + 1);
-            this.applyHitToEnemy(e, dmg, isCrit, isHeavy ? 3.8 : 1.7);
+            this.applyHitToEnemy(e, dmg, isCrit, isHeavy ? 3.8 : 1.8);
             hitAny = true;
           }
         }
       }
 
       if (hitAny && (isHeavy || this.comboStep === 2)) {
-        this.triggerHitstop(isHeavy ? 0.048 : 0.024);
-        this.triggerShake(0.1, isHeavy ? 0.2 : 0.09);
+        this.triggerHitstop(isHeavy ? 0.05 : 0.025);
+        this.triggerShake(0.11, isHeavy ? 0.22 : 0.1);
       }
 
-      // Multi-shot chip or 3rd combo hit fires an extra crescent blade wave
       if (extraShots > 0 || (spec.id === 'chrono_twinblade' && this.comboStep === 2)) {
         const waveCount = Math.max(1, extraShots);
         for (let i = 0; i < waveCount; i += 1) {
           const spread = (i - (waveCount - 1) / 2) * 0.18;
           this.spawnPlayerBullet(
             this.facing + spread,
-            Math.round(baseDmg * 0.72),
-            18,
+            Math.round(baseDmg * 0.75),
+            19,
             spec.color,
             false,
             false,
@@ -1258,26 +1268,25 @@ export class ZeroSecond3DEngine {
 
       const beam = new THREE.Mesh(
         unitCubeGeo,
-        new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.92 })
+        new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.95 })
       );
-      beam.scale.set(spec.range, 0.24, 0.36);
-      beam.position.set(this.px + dirX * (spec.range / 2), 1.0, this.pz + dirZ * (spec.range / 2));
+      beam.scale.set(spec.range, 0.26, 0.42);
+      beam.position.set(this.px + dirX * (spec.range / 2), 1.05, this.pz + dirZ * (spec.range / 2));
       beam.rotation.y = -this.facing;
       this.scene.add(beam);
       this.fxList.push({ mesh: beam, life: 0.2, maxLife: 0.2 });
 
       for (const e of [...this.enemies]) {
         const dLine = this.pointToSegmentDist(e.x, e.z, this.px, this.pz, endX, endZ);
-        if (dLine <= e.radius + 0.65) {
+        if (dLine <= e.radius + 0.7) {
           const isCrit = Math.random() < critChance;
-          this.applyHitToEnemy(e, Math.round(baseDmg * (isCrit ? critMult : 1)), isCrit, 2.2);
+          this.applyHitToEnemy(e, Math.round(baseDmg * (isCrit ? critMult : 1)), isCrit, 2.4);
         }
       }
-      this.triggerShake(0.08, 0.12);
+      this.triggerShake(0.09, 0.14);
       return;
     }
 
-    // Ranged pistols or Frost Drones
     soundEngine.play('shoot');
     const baseShots = spec.id === 'frost_drones' ? 3 : spec.id === 'gilded_pistols' ? 2 : 1;
     const totalShots = baseShots + extraShots;
@@ -1288,7 +1297,7 @@ export class ZeroSecond3DEngine {
       const isCrit = Math.random() < critChance;
       const dmg = Math.round(baseDmg * (isCrit ? critMult : 1));
       const angle = Math.atan2(target.z - this.pz, target.x - this.px) + spread;
-      this.spawnPlayerBullet(angle, dmg, 21, spec.color, isCrit, suspend, false);
+      this.spawnPlayerBullet(angle, dmg, 22, spec.color, isCrit, suspend, false);
     }
   }
 
@@ -1305,22 +1314,22 @@ export class ZeroSecond3DEngine {
       unitCubeGeo,
       new THREE.MeshBasicMaterial({ color: isCrit ? 0xfef08a : color })
     );
-    mesh.scale.set(0.62, 0.22, 0.22);
-    const sx = this.px + Math.cos(angle) * 0.85;
-    const sz = this.pz + Math.sin(angle) * 0.85;
-    mesh.position.set(sx, 0.98, sz);
+    mesh.scale.set(0.75, 0.24, 0.24);
+    const sx = this.px + Math.cos(angle) * 0.9;
+    const sz = this.pz + Math.sin(angle) * 0.9;
+    mesh.position.set(sx, 1.05, sz);
     mesh.rotation.y = -angle;
     this.scene.add(mesh);
 
     this.projectiles.push({
       mesh,
       x: sx,
-      y: 0.98,
+      y: 1.05,
       z: sz,
       vx: Math.cos(angle) * speed,
       vz: Math.sin(angle) * speed,
       damage,
-      radius: 0.42,
+      radius: 0.45,
       life: suspendedInStop ? 6.0 : 1.15,
       suspendedInStop,
       isCrit,
@@ -1344,11 +1353,12 @@ export class ZeroSecond3DEngine {
       else kind = 'striker';
     }
 
-    // Spawn in north/side half of room away from player
-    let sx = (Math.random() - 0.5) * (ROOM_HALF_W * 1.65);
-    let sz = -ROOM_HALF_D + 1.8 + Math.random() * (ROOM_HALF_D * 1.1);
-    if (Math.hypot(sx - this.px, sz - this.pz) < 4.5) {
-      sz = -ROOM_HALF_D + 2.2;
+    // Spawn mostly in Northwest / Center quadrant away from player
+    let sx = -ROOM_HALF_W + 2.5 + Math.random() * (ROOM_HALF_W * 1.45);
+    let sz = -ROOM_HALF_D + 2.5 + Math.random() * (ROOM_HALF_D * 1.45);
+    if (Math.hypot(sx - this.px, sz - this.pz) < 4.8) {
+      sx = -4.5;
+      sz = -4.5;
     }
     this.spawnEnemy(kind, sx, sz);
   }
@@ -1363,11 +1373,11 @@ export class ZeroSecond3DEngine {
       EnemyEntity['kind'],
       { hp: number; speed: number; radius: number; score: number; gold: number; time: number; xp: number }
     > = {
-      striker: { hp: 78, speed: 4.9, radius: 0.75, score: 80, gold: 8, time: 1.5, xp: 18 },
-      sniper: { hp: 92, speed: 3.1, radius: 0.82, score: 115, gold: 10, time: 1.9, xp: 24 },
-      crusher: { hp: 205, speed: 2.8, radius: 1.15, score: 210, gold: 18, time: 2.8, xp: 38 },
-      carrier: { hp: 155, speed: 2.6, radius: 1.0, score: 180, gold: 16, time: 2.5, xp: 34 },
-      boss: { hp: 1250, speed: 3.6, radius: 1.85, score: 2200, gold: 140, time: 12.0, xp: 160 },
+      striker: { hp: 78, speed: 4.9, radius: 0.78, score: 80, gold: 8, time: 1.5, xp: 18 },
+      sniper: { hp: 92, speed: 3.1, radius: 0.85, score: 115, gold: 10, time: 1.9, xp: 24 },
+      crusher: { hp: 205, speed: 2.8, radius: 1.18, score: 210, gold: 18, time: 2.8, xp: 38 },
+      carrier: { hp: 155, speed: 2.6, radius: 1.05, score: 180, gold: 16, time: 2.5, xp: 34 },
+      boss: { hp: 1250, speed: 3.6, radius: 1.9, score: 2200, gold: 140, time: 12.0, xp: 160 },
     };
 
     const st = stats[kind];
@@ -1384,7 +1394,7 @@ export class ZeroSecond3DEngine {
     markEl.style.display = 'none';
     this.overlayLayer.appendChild(markEl);
 
-    this.spawnRingFx(x, z, kind === 'boss' ? 0xf43f5e : 0xa78bfa, st.radius * 2.2, 0.32);
+    this.spawnRingFx(x, z, kind === 'boss' ? 0xf43f5e : 0xfacc15, st.radius * 2.2, 0.3);
 
     this.enemies.push({
       id: this.nextEntityId++,
@@ -1394,7 +1404,7 @@ export class ZeroSecond3DEngine {
       z,
       vx: 0,
       vz: 0,
-      facing: Math.PI / 2,
+      facing: Math.PI / 4,
       radius: st.radius,
       hp: maxHp,
       maxHp,
@@ -1423,7 +1433,6 @@ export class ZeroSecond3DEngine {
       const e = this.enemies[i];
       if (e.hp <= 0) continue;
 
-      // Hit flash decay
       if (e.hitFlash > 0) {
         e.hitFlash -= dt;
         if (e.hitFlash <= 0 && !this.timeStopActive) {
@@ -1435,12 +1444,8 @@ export class ZeroSecond3DEngine {
         }
       }
 
-      // COMPLETELY FROZEN DURING TIME STOP!
-      if (this.timeStopActive) {
-        continue;
-      }
+      if (this.timeStopActive) continue;
 
-      // Knockback velocity decay
       if (Math.hypot(e.vx, e.vz) > 0.2) {
         const kbNext = this.stepWithCollisions(e.x, e.z, e.vx * dt, e.vz * dt);
         e.x = kbNext.x;
@@ -1449,7 +1454,6 @@ export class ZeroSecond3DEngine {
         e.vz *= Math.pow(0.05, dt);
       }
 
-      // Bleed ticks
       if (e.bleedStacks > 0) {
         e.bleedTimer -= dt;
         if (e.bleedTimer <= 0) {
@@ -1465,8 +1469,7 @@ export class ZeroSecond3DEngine {
 
       if (e.state === 'telegraph') {
         e.stateTimer -= dt;
-        // Dramatic wind-up bounce while telegraphing!
-        e.rig.body.position.y = Math.abs(Math.sin(e.stateTimer * 18)) * 0.22;
+        e.rig.body.position.y = Math.abs(Math.sin(e.stateTimer * 18)) * 0.24;
         if (e.stateTimer <= 0) {
           e.state = 'recover';
           e.stateTimer = e.kind === 'boss' ? 0.55 : 0.45;
@@ -1476,7 +1479,6 @@ export class ZeroSecond3DEngine {
         e.stateTimer -= dt;
         if (e.stateTimer <= 0) e.state = 'chase';
       } else {
-        // Chase & position
         e.facing = ang;
         e.attackCooldown -= dt;
         const desiredDist = e.kind === 'sniper' ? 7.2 : e.kind === 'carrier' ? 6.0 : e.radius + 1.4;
@@ -1490,8 +1492,7 @@ export class ZeroSecond3DEngine {
           e.rig.rightLimb.rotation.x = -Math.sin(e.walkCycle) * 0.55;
         }
 
-        // Launch telegraphed action attack!
-        const triggerRange = e.kind === 'striker' ? 4.4 : e.kind === 'crusher' ? 3.9 : 14;
+        const triggerRange = e.kind === 'striker' ? 4.6 : e.kind === 'crusher' ? 4.1 : 15;
         if (e.attackCooldown <= 0 && dist <= triggerRange) {
           this.startEnemyTelegraph(e, ang);
         }
@@ -1509,12 +1510,9 @@ export class ZeroSecond3DEngine {
     if (e.kind === 'striker') {
       e.stateTimer = 0.65;
       e.attackCooldown = 2.0;
-      const len = 4.6;
-      const tx = e.x;
-      const tz = e.z;
-      this.createLineTelegraph(tx, tz, angleToPlayer, len, 1.5, 0.65, 1, e.id, () => {
+      this.createLineTelegraph(e.x, e.z, angleToPlayer, 4.8, 1.5, 0.65, 1, e.id, () => {
         if (e.hp <= 0) return;
-        const landed = this.stepWithCollisions(e.x, e.z, Math.cos(angleToPlayer) * 3.8, Math.sin(angleToPlayer) * 3.8);
+        const landed = this.stepWithCollisions(e.x, e.z, Math.cos(angleToPlayer) * 4.0, Math.sin(angleToPlayer) * 4.0);
         e.x = landed.x;
         e.z = landed.z;
       });
@@ -1523,9 +1521,9 @@ export class ZeroSecond3DEngine {
       e.attackCooldown = 2.6;
       const cx = e.x + Math.cos(angleToPlayer) * 1.4;
       const cz = e.z + Math.sin(angleToPlayer) * 1.4;
-      this.createCircleTelegraph(cx, cz, 3.1, 0.92, 1, e.id, () => {
+      this.createCircleTelegraph(cx, cz, 3.2, 0.92, 1, e.id, () => {
         soundEngine.play('heavySlam');
-        this.spawnRingFx(cx, cz, 0xf97316, 3.4, 0.3);
+        this.spawnRingFx(cx, cz, 0xf97316, 3.5, 0.3);
         this.triggerShake(0.16, 0.22);
       });
     } else if (e.kind === 'sniper') {
@@ -1550,26 +1548,23 @@ export class ZeroSecond3DEngine {
         const ox = this.px + (k === 0 ? 0 : (Math.random() - 0.5) * 4.8);
         const oz = this.pz + (k === 0 ? 0 : (Math.random() - 0.5) * 4.8);
         this.createCircleTelegraph(
-          THREE.MathUtils.clamp(ox, -ROOM_HALF_W + 1.4, ROOM_HALF_W - 1.4),
-          THREE.MathUtils.clamp(oz, -ROOM_HALF_D + 1.4, ROOM_HALF_D - 1.4),
-          2.0,
+          THREE.MathUtils.clamp(ox, -ROOM_HALF_W + 1.5, ROOM_HALF_W - 1.5),
+          THREE.MathUtils.clamp(oz, -ROOM_HALF_D + 1.5, ROOM_HALF_D - 1.5),
+          2.1,
           0.95,
           1,
           e.id
         );
       }
     } else {
-      // BOSS: 3 alternating cinematic telegraphed patterns!
       const phase = e.bossPhaseIdx % 3;
       e.bossPhaseIdx += 1;
       e.attackCooldown = 2.0;
-
       if (phase === 0) {
-        // Cross Laser Sweep (4 intersecting lanes!)
         e.stateTimer = 1.05;
         for (let k = 0; k < 4; k += 1) {
           const a = angleToPlayer + (k * Math.PI) / 2;
-          this.createLineTelegraph(e.x, e.z, a, 16, 1.25, 1.05, 1, e.id, () => {
+          this.createLineTelegraph(e.x, e.z, a, 16, 1.3, 1.05, 1, e.id, () => {
             if (k === 0) soundEngine.play('heavySlam');
             const beam = new THREE.Mesh(
               unitCubeGeo,
@@ -1583,24 +1578,28 @@ export class ZeroSecond3DEngine {
           });
         }
       } else if (phase === 1) {
-        // Triple Meteor Slam Rings!
         e.stateTimer = 1.05;
         const pts = [
           { x: this.px, z: this.pz },
-          { x: THREE.MathUtils.clamp(this.px - 3.6, -ROOM_HALF_W + 2, ROOM_HALF_W - 2), z: THREE.MathUtils.clamp(this.pz - 2.4, -ROOM_HALF_D + 2, ROOM_HALF_D - 2) },
-          { x: THREE.MathUtils.clamp(this.px + 3.6, -ROOM_HALF_W + 2, ROOM_HALF_W - 2), z: THREE.MathUtils.clamp(this.pz + 2.2, -ROOM_HALF_D + 2, ROOM_HALF_D - 2) },
+          {
+            x: THREE.MathUtils.clamp(this.px - 3.6, -ROOM_HALF_W + 2, ROOM_HALF_W - 2),
+            z: THREE.MathUtils.clamp(this.pz - 2.4, -ROOM_HALF_D + 2, ROOM_HALF_D - 2),
+          },
+          {
+            x: THREE.MathUtils.clamp(this.px + 3.6, -ROOM_HALF_W + 2, ROOM_HALF_W - 2),
+            z: THREE.MathUtils.clamp(this.pz + 2.2, -ROOM_HALF_D + 2, ROOM_HALF_D - 2),
+          },
         ];
         pts.forEach((pt, idx) => {
-          this.createCircleTelegraph(pt.x, pt.z, 2.9, 1.05, 1, e.id, () => {
+          this.createCircleTelegraph(pt.x, pt.z, 3.0, 1.05, 1, e.id, () => {
             if (idx === 0) {
               soundEngine.play('heavySlam');
               this.triggerShake(0.22, 0.3);
             }
-            this.spawnRingFx(pt.x, pt.z, 0xf43f5e, 3.1, 0.32);
+            this.spawnRingFx(pt.x, pt.z, 0xf43f5e, 3.2, 0.32);
           });
         });
       } else {
-        // Giant Boss Charge Cleave!
         e.stateTimer = 0.85;
         this.createLineTelegraph(e.x, e.z, angleToPlayer, 9.5, 2.6, 0.85, 1, e.id, () => {
           if (e.hp <= 0) return;
@@ -1608,12 +1607,13 @@ export class ZeroSecond3DEngine {
           const landed = this.stepWithCollisions(e.x, e.z, Math.cos(angleToPlayer) * 7.2, Math.sin(angleToPlayer) * 7.2);
           e.x = landed.x;
           e.z = landed.z;
-          this.spawnRingFx(e.x, e.z, 0xfbbf24, 3.6, 0.3);
+          this.spawnRingFx(e.x, e.z, 0xfacc15, 3.8, 0.3);
         });
       }
     }
   }
 
+  // Uses crisp ⚠️ hazard warning triangle floor texture (matching ref1 & ref2!)
   private createCircleTelegraph(
     x: number,
     z: number,
@@ -1623,16 +1623,22 @@ export class ZeroSecond3DEngine {
     ownerEnemyId: number,
     onExecute?: () => void
   ): void {
+    const hazardTex = getHazardWarningTexture();
     const outerMesh = new THREE.Mesh(
-      new THREE.RingGeometry(radius - 0.14, radius, 28),
-      new THREE.MeshBasicMaterial({ color: 0xf43f5e, side: THREE.DoubleSide, transparent: true, opacity: 0.92 })
+      new THREE.PlaneGeometry(radius * 2, radius * 2),
+      new THREE.MeshBasicMaterial({
+        map: hazardTex,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+      })
     );
     outerMesh.rotation.x = -Math.PI / 2;
     outerMesh.position.set(x, 0.06, z);
 
     const fillMesh = new THREE.Mesh(
       new THREE.CircleGeometry(radius, 28),
-      new THREE.MeshBasicMaterial({ color: 0xf43f5e, side: THREE.DoubleSide, transparent: true, opacity: 0.32 })
+      new THREE.MeshBasicMaterial({ color: 0xf43f5e, side: THREE.DoubleSide, transparent: true, opacity: 0.38 })
     );
     fillMesh.rotation.x = -Math.PI / 2;
     fillMesh.position.set(x, 0.05, z);
@@ -1673,7 +1679,7 @@ export class ZeroSecond3DEngine {
 
     const outerMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(length, width),
-      new THREE.MeshBasicMaterial({ color: 0xf43f5e, side: THREE.DoubleSide, transparent: true, opacity: 0.24 })
+      new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide, transparent: true, opacity: 0.25 })
     );
     outerMesh.rotation.x = -Math.PI / 2;
     outerMesh.rotation.z = -angle;
@@ -1681,7 +1687,7 @@ export class ZeroSecond3DEngine {
 
     const fillMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(length, width),
-      new THREE.MeshBasicMaterial({ color: 0xfb7185, side: THREE.DoubleSide, transparent: true, opacity: 0.5 })
+      new THREE.MeshBasicMaterial({ color: 0xf43f5e, side: THREE.DoubleSide, transparent: true, opacity: 0.52 })
     );
     fillMesh.rotation.x = -Math.PI / 2;
     fillMesh.rotation.z = -angle;
@@ -1710,7 +1716,6 @@ export class ZeroSecond3DEngine {
   private updateTelegraphs(dt: number): void {
     for (let i = this.telegraphs.length - 1; i >= 0; i -= 1) {
       const t = this.telegraphs[i];
-      // Remove telegraph if owning enemy was shattered before impact!
       const ownerAlive = this.enemies.some((e) => e.id === t.ownerEnemyId && e.hp > 0);
       if (!ownerAlive) {
         this.scene.remove(t.outerMesh, t.fillMesh);
@@ -1718,12 +1723,7 @@ export class ZeroSecond3DEngine {
         continue;
       }
 
-      if (this.timeStopActive) {
-        (t.outerMesh.material as THREE.MeshBasicMaterial).color.setHex(0xfbbf24);
-        continue;
-      } else {
-        (t.outerMesh.material as THREE.MeshBasicMaterial).color.setHex(0xf43f5e);
-      }
+      if (this.timeStopActive) continue;
 
       t.elapsed += dt;
       const p = Math.min(1, t.elapsed / t.duration);
@@ -1734,7 +1734,6 @@ export class ZeroSecond3DEngine {
       }
 
       if (t.elapsed >= t.duration) {
-        // Execute strike check against player!
         t.onExecute?.();
         let hitPlayer = false;
         if (t.kind === 'circle') {
@@ -1744,9 +1743,7 @@ export class ZeroSecond3DEngine {
           const ez = t.z + Math.sin(t.angle) * t.length;
           hitPlayer = this.pointToSegmentDist(this.px, this.pz, t.x, t.z, ex, ez) <= t.width * 0.55 + 0.35;
         }
-        if (hitPlayer) {
-          this.damagePlayer();
-        }
+        if (hitPlayer) this.damagePlayer();
         this.scene.remove(t.outerMesh, t.fillMesh);
         this.telegraphs.splice(i, 1);
       }
@@ -1756,7 +1753,7 @@ export class ZeroSecond3DEngine {
   private clearTelegraphsInRadius(cx: number, cz: number, radius: number): void {
     for (let i = this.telegraphs.length - 1; i >= 0; i -= 1) {
       const t = this.telegraphs[i];
-      if (Math.hypot(t.x - cx, t.z - cz) <= radius + 2) {
+      if (Math.hypot(t.x - cx, t.z - cz) <= radius + 2.2) {
         this.scene.remove(t.outerMesh, t.fillMesh);
         this.telegraphs.splice(i, 1);
       }
@@ -1766,9 +1763,7 @@ export class ZeroSecond3DEngine {
   private updateProjectiles(dt: number): void {
     for (let i = this.projectiles.length - 1; i >= 0; i -= 1) {
       const p = this.projectiles[i];
-      if (p.suspendedInStop && this.timeStopActive) {
-        continue;
-      }
+      if (p.suspendedInStop && this.timeStopActive) continue;
 
       p.life -= dt;
       p.x += p.vx * dt;
@@ -1818,15 +1813,14 @@ export class ZeroSecond3DEngine {
       e.bleedStacks = Math.min(25, e.bleedStacks + affixBleed + chipBleed);
     }
 
-    // Ricochet / Chain Lightning chip arcs to nearby mech!
     const chainStacks = this.chipCounts.ricochet_shot || 0;
     if (chainStacks > 0 && !customLabel?.startsWith('連鎖')) {
       const other = this.enemies.find(
-        (o) => o.id !== e.id && o.hp > 0 && Math.hypot(o.x - e.x, o.z - e.z) <= 5.2
+        (o) => o.id !== e.id && o.hp > 0 && Math.hypot(o.x - e.x, o.z - e.z) <= 5.4
       );
       if (other) {
         const chainDmg = Math.round(damage * (0.4 + chainStacks * 0.15));
-        this.damageEnemy(other, chainDmg, false, 0.8, `連鎖 ${chainDmg}`);
+        this.damageEnemy(other, chainDmg, false, 0.8, `連鎖 ${(chainDmg * 12).toLocaleString()}`);
       }
     }
 
@@ -1853,7 +1847,7 @@ export class ZeroSecond3DEngine {
     e.hitFlash = 0.09;
     e.rig.materials.forEach((m) => {
       m.emissive.setHex(0xffffff);
-      m.emissiveIntensity = 0.85;
+      m.emissiveIntensity = 0.9;
     });
 
     if (knockback > 0 && !this.timeStopActive) {
@@ -1864,47 +1858,50 @@ export class ZeroSecond3DEngine {
     }
 
     soundEngine.play('hit');
-    const txt = customLabel || (isCrit ? `${damage}!` : `${damage}`);
+    // Punchy high-impact Ascend to ZERO display scaling (visual dopamine like ref1 & ref2!)
+    const displayNum = (damage * 12).toLocaleString();
+    const txt = customLabel || (isCrit ? `${displayNum}!` : displayNum);
     this.spawnFloatingText(
-      e.x + (Math.random() - 0.5) * 0.6,
-      2.2,
+      e.x + (Math.random() - 0.5) * 0.7,
+      2.3,
       e.z,
       txt,
-      customLabel ? '#fde047' : isCrit ? '#fb7185' : '#f8fafc',
-      isCrit || Boolean(customLabel)
+      customLabel || isCrit ? '#facc15' : '#ffffff',
+      customLabel || isCrit ? 'crit' : 'normal'
     );
 
-    if (e.hp <= 0) {
-      this.shatterEnemy(e);
-    }
+    if (e.hp <= 0) this.shatterEnemy(e);
   }
 
   private shatterEnemy(e: EnemyEntity): void {
     const wasBoss = e.kind === 'boss';
     soundEngine.play('shatter');
 
-    // Explode into 3D Voxel Cubes!
-    const cubeCount = wasBoss ? 28 : e.kind === 'crusher' ? 14 : 9;
+    const cubeCount = wasBoss ? 30 : e.kind === 'crusher' ? 15 : 10;
     const cubeColor = e.rig.baseColors[2] || 0xf43f5e;
     for (let k = 0; k < cubeCount; k += 1) {
-      const size = wasBoss ? 0.35 + Math.random() * 0.35 : 0.22 + Math.random() * 0.22;
+      const size = wasBoss ? 0.36 + Math.random() * 0.36 : 0.22 + Math.random() * 0.24;
       const m = new THREE.Mesh(
         unitCubeGeo,
         new THREE.MeshStandardMaterial({
-          color: k % 3 === 0 ? 0xfbbf24 : cubeColor,
+          color: k % 3 === 0 ? 0xfacc15 : cubeColor,
           emissive: cubeColor,
-          emissiveIntensity: 0.4,
+          emissiveIntensity: 0.45,
         })
       );
       m.scale.set(size, size, size);
-      m.position.set(e.x + (Math.random() - 0.5) * 0.8, 0.9 + Math.random() * 0.9, e.z + (Math.random() - 0.5) * 0.8);
+      m.position.set(
+        e.x + (Math.random() - 0.5) * 0.8,
+        0.95 + Math.random() * 0.9,
+        e.z + (Math.random() - 0.5) * 0.8
+      );
       this.scene.add(m);
       const a = Math.random() * Math.PI * 2;
-      const spd = 2.8 + Math.random() * (wasBoss ? 8.5 : 5.5);
+      const spd = 2.8 + Math.random() * (wasBoss ? 8.8 : 5.6);
       this.debris.push({
         mesh: m,
         vx: Math.cos(a) * spd,
-        vy: 4.5 + Math.random() * 5.2,
+        vy: 4.8 + Math.random() * 5.2,
         vz: Math.sin(a) * spd,
         rx: (Math.random() - 0.5) * 12,
         ry: (Math.random() - 0.5) * 12,
@@ -1912,7 +1909,6 @@ export class ZeroSecond3DEngine {
       });
     }
 
-    // Cleanup enemy visuals & overlays
     this.scene.remove(e.rig.root);
     e.hpEl.remove();
     e.markEl.remove();
@@ -1922,19 +1918,16 @@ export class ZeroSecond3DEngine {
     this.kills += 1;
     this.score += e.scoreValue;
 
-    // Kill recharges Time Stop
     const recharge = 6 + (this.chipCounts.chrono_recharge || 0) * 9;
     this.timeStopGauge = Math.min(100, this.timeStopGauge + recharge);
 
-    // Spawn pickups
     const goldDrop = Math.round(e.goldValue * this.getGoldMultiplier());
     this.spawnPickup(e.x + 0.45, e.z, 'gold', goldDrop);
     this.spawnPickup(e.x - 0.45, e.z, 'xp', e.xpValue);
-    if (wasBoss || e.kind === 'crusher' || Math.random() < 0.6) {
+    if (wasBoss || e.kind === 'crusher' || Math.random() < 0.62) {
       this.spawnPickup(e.x, e.z - 0.4, 'time', e.timeValue * this.getTimeBonusMultiplier());
     }
 
-    // Check if Room is now CLEARED!
     if (this.enemies.length === 0 && this.pendingSpawns === 0 && !this.roomCleared) {
       this.onRoomCleared(wasBoss);
     }
@@ -1942,35 +1935,32 @@ export class ZeroSecond3DEngine {
 
   private onRoomCleared(wasBoss: boolean): void {
     this.roomCleared = true;
-    if (this.timeStopActive) {
-      this.endTimeStop();
-    }
+    if (this.timeStopActive) this.endTimeStop();
 
-    const timeBonusBase = wasBoss ? 15.0 : this.roomType === 'elite' ? 12.0 : 6.5;
+    const timeBonusBase = wasBoss ? 15.0 : this.roomType === 'elite' ? 12.0 : 7.0;
     const timeBonus = timeBonusBase * this.getTimeBonusMultiplier();
     this.timeRemaining = Math.min(99.9, this.timeRemaining + timeBonus);
     this.score += wasBoss ? 1500 : 350;
 
-    this.spawnFloatingText(this.px, 2.5, this.pz, `清房成功！+${timeBonus.toFixed(1)}s`, '#22d3ee', true);
+    this.spawnFloatingText(this.px, 2.8, this.pz, `+${timeBonus.toFixed(1)} Seconds`, '#34d399', 'time');
 
     if (wasBoss) {
       this.zeroDepth += 1;
       this.showBanner(`突破審判機！晉升 ZERO 次元第 ${this.zeroDepth} 層 (+${timeBonus.toFixed(1)}s)`, 2.8);
-      this.spawnWeaponLoot(0, -1.6, rollWeaponLoot(null, this.roomNumber + 2, this.zeroDepth, 'epic'));
+      this.spawnWeaponLoot(0, 0, rollWeaponLoot(null, this.roomNumber + 2, this.zeroDepth, 'epic'));
     } else if (this.roomType === 'weapon' || this.roomType === 'elite') {
       const minRar = this.roomType === 'elite' ? 'epic' : 'rare';
-      this.spawnWeaponLoot(0, -1.6, rollWeaponLoot(null, this.roomNumber, this.zeroDepth, minRar));
-      this.showBanner(`房間肅清！拾取 3D 武器光柱並前往傳送門`, 2.2);
+      this.spawnWeaponLoot(0, 0, rollWeaponLoot(null, this.roomNumber, this.zeroDepth, minRar));
+      this.showBanner(`房間肅清！拾取光柱武器並進入北方傳送門`, 2.2);
     } else if (this.roomType === 'chip') {
       this.showBanner(`晶片實驗室通關！選擇技術晶片`, 2.0);
       this.rerollCountThisLevel = 0;
       this.openChipSelection();
     } else {
-      // Standard room still has 45% chance to drop a weapon loot beam!
-      if (Math.random() < 0.45) {
-        this.spawnWeaponLoot(0, -1.2, rollWeaponLoot(null, this.roomNumber, this.zeroDepth));
+      if (Math.random() < 0.48) {
+        this.spawnWeaponLoot(0, 0, rollWeaponLoot(null, this.roomNumber, this.zeroDepth));
       }
-      this.showBanner(`房間肅清 (+${timeBonus.toFixed(1)}s)！走進北方傳送門繼續推進`, 2.2);
+      this.showBanner(`區域肅清 (+${timeBonus.toFixed(1)}s)！前往發光傳送門`, 2.2);
     }
 
     this.spawnNextPortals();
@@ -2001,23 +1991,21 @@ export class ZeroSecond3DEngine {
   }
 
   private spawnNextPortals(): void {
-    // Every 4th room is a BOSS room!
     const nextRoomNum = this.roomNumber + 1;
     let choices: RoomType[];
     if (nextRoomNum % 4 === 0) {
       choices = ['boss'];
     } else {
       const pool: RoomType[] = ['weapon', 'chip', 'elite', 'shop', 'combat'];
-      // Avoid offering shop twice in a row
       const filtered = this.roomType === 'shop' ? pool.filter((t) => t !== 'shop') : pool;
       choices = [...filtered].sort(() => Math.random() - 0.5).slice(0, 3);
-      // Guarantee at least one weapon or chip room for fun progression
       if (!choices.includes('weapon') && !choices.includes('chip')) {
         choices[0] = Math.random() < 0.5 ? 'weapon' : 'chip';
       }
     }
 
-    const xs = choices.length === 1 ? [0] : choices.length === 2 ? [-4.2, 4.2] : [-5.8, 0, 5.8];
+    // Place glowing gates cleanly along the North (-Z) wall facing SE camera!
+    const xs = choices.length === 1 ? [0] : choices.length === 2 ? [-4.2, 4.2] : [-5.6, 0, 5.6];
     const z = -ROOM_HALF_D + 0.9;
 
     choices.forEach((rType, idx) => {
@@ -2034,7 +2022,7 @@ export class ZeroSecond3DEngine {
       labelEl.addEventListener('click', () => this.enterPortalByIndex(idx));
       this.overlayLayer.appendChild(labelEl);
 
-      this.portals.push({ index: idx, roomType: rType, mesh, x: xs[idx], z: z + 1.15, labelEl });
+      this.portals.push({ index: idx, roomType: rType, mesh, x: xs[idx], z: z + 1.25, labelEl });
     });
   }
 
@@ -2042,7 +2030,7 @@ export class ZeroSecond3DEngine {
     if (this.modalLock || this.pendingLoot) return;
     for (const loot of this.groundLoots) {
       if (loot.prompted) continue;
-      if (Math.hypot(this.px - loot.x, this.pz - loot.z) <= 1.7) {
+      if (Math.hypot(this.px - loot.x, this.pz - loot.z) <= 1.8) {
         loot.prompted = true;
         this.pendingLoot = loot;
         this.modalLock = true;
@@ -2055,7 +2043,7 @@ export class ZeroSecond3DEngine {
   private checkPortalWalkIn(): void {
     if (this.modalLock || this.portals.length === 0) return;
     for (const p of this.portals) {
-      if (Math.hypot(this.px - p.x, this.pz - p.z) <= 1.35) {
+      if (Math.hypot(this.px - p.x, this.pz - p.z) <= 1.4) {
         this.enterPortalByIndex(p.index);
         break;
       }
@@ -2064,7 +2052,7 @@ export class ZeroSecond3DEngine {
 
   private findNearbyPortal(): Portal3D | null {
     let best: Portal3D | null = null;
-    let bestD = 3.6;
+    let bestD = 3.8;
     for (const p of this.portals) {
       const d = Math.hypot(this.px - p.x, this.pz - p.z);
       if (d < bestD) {
@@ -2076,23 +2064,23 @@ export class ZeroSecond3DEngine {
   }
 
   private spawnPickup(x: number, z: number, kind: Pickup3D['kind'], value: number): void {
-    const color = kind === 'time' ? 0x22d3ee : kind === 'gold' ? 0xf59e0b : 0xa78bfa;
+    const color = kind === 'time' ? 0x34d399 : kind === 'gold' ? 0xfacc15 : 0x38bdf8;
     const mesh = new THREE.Mesh(
       unitCubeGeo,
-      new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.9 })
+      new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 1.0 })
     );
-    const s = kind === 'time' ? 0.44 : kind === 'gold' ? 0.36 : 0.28;
+    const s = kind === 'time' ? 0.46 : kind === 'gold' ? 0.38 : 0.3;
     mesh.scale.set(s, s, s);
-    mesh.position.set(x, 0.45, z);
+    mesh.position.set(x, 0.5, z);
     this.scene.add(mesh);
     this.pickups.push({ mesh, kind, x, z, value, life: 20 });
   }
 
   private updatePickups(dt: number): void {
-    const magnetDist = this.roomCleared ? 28 : 4.2 + (this.chipCounts.magnet_field || 0) * 5.0;
+    const magnetDist = this.roomCleared ? 30 : 4.5 + (this.chipCounts.magnet_field || 0) * 5.0;
     for (let i = this.pickups.length - 1; i >= 0; i -= 1) {
       const pk = this.pickups[i];
-      pk.mesh.rotation.y += dt * 3.5;
+      pk.mesh.rotation.y += dt * 3.8;
       if (!this.timeStopActive && !this.roomCleared) pk.life -= dt;
       if (pk.life <= 0) {
         this.scene.remove(pk.mesh);
@@ -2103,17 +2091,17 @@ export class ZeroSecond3DEngine {
       const d = Math.hypot(this.px - pk.x, this.pz - pk.z);
       if (d < magnetDist) {
         const a = Math.atan2(this.pz - pk.z, this.px - pk.x);
-        const pullSpd = this.roomCleared ? 18 : 13.5;
+        const pullSpd = this.roomCleared ? 19 : 14;
         pk.x += Math.cos(a) * pullSpd * dt;
         pk.z += Math.sin(a) * pullSpd * dt;
-        pk.mesh.position.set(pk.x, 0.45 + Math.sin(pk.life * 6) * 0.1, pk.z);
+        pk.mesh.position.set(pk.x, 0.5 + Math.sin(pk.life * 6) * 0.1, pk.z);
       }
 
-      if (d < 1.05) {
+      if (d < 1.1) {
         if (pk.kind === 'time') {
           this.timeRemaining = Math.min(99.9, this.timeRemaining + pk.value);
           this.score += Math.round(pk.value * 30);
-          this.spawnFloatingText(this.px, 2.3, this.pz, `+${pk.value.toFixed(1)}s`, '#22d3ee', false);
+          this.spawnFloatingText(this.px, 2.5, this.pz, `+${pk.value.toFixed(1)}s`, '#34d399', 'time');
         } else if (pk.kind === 'gold') {
           this.gold += pk.value;
           this.score += pk.value * 5;
@@ -2142,19 +2130,19 @@ export class ZeroSecond3DEngine {
   private damagePlayer(): void {
     if (this.invulnTimer > 0 || this.timeStopActive) return;
     this.invulnTimer = 0.9;
-    this.triggerShake(0.2, 0.28);
+    this.triggerShake(0.22, 0.3);
 
     if (this.shield > 0) {
       this.shield -= 1;
       soundEngine.play('hit');
-      this.spawnFloatingText(this.px, 2.3, this.pz, '護盾抵擋!', '#38bdf8', true);
+      this.spawnFloatingText(this.px, 2.5, this.pz, 'SHIELD!', '#38bdf8', 'crit');
       this.emitHud();
       return;
     }
 
     this.hp -= 1;
     soundEngine.play('hurt');
-    this.spawnFloatingText(this.px, 2.3, this.pz, '-1 HP', '#fb7185', true);
+    this.spawnFloatingText(this.px, 2.5, this.pz, '-1 HP', '#fb7185', 'crit');
 
     if (this.hp <= 0) {
       if (this.timeRemaining > 12.0) {
@@ -2163,7 +2151,7 @@ export class ZeroSecond3DEngine {
         this.invulnTimer = 2.0;
         this.timeRevivesUsed += 1;
         soundEngine.play('revive');
-        this.spawnRingFx(this.px, this.pz, 0xfbbf24, 9.0, 0.45);
+        this.spawnRingFx(this.px, this.pz, 0xfacc15, 9.5, 0.45);
         this.clearTelegraphsInRadius(this.px, this.pz, 12);
         this.showBanner('時空逆轉復活！消耗 10.0 秒重返戰場', 2.4);
       } else {
@@ -2195,9 +2183,6 @@ export class ZeroSecond3DEngine {
       if (d.life <= 0) {
         this.scene.remove(d.mesh);
         this.debris.splice(i, 1);
-      } else if (d.life < 0.3) {
-        const s = d.life / 0.3;
-        d.mesh.scale.multiplyScalar(0.95 + s * 0.05);
       }
     }
   }
@@ -2206,17 +2191,12 @@ export class ZeroSecond3DEngine {
     for (let i = this.fxList.length - 1; i >= 0; i -= 1) {
       const fx = this.fxList[i];
       fx.life -= dt;
-      if (fx.expandRate) {
-        const g = 1 + fx.expandRate * dt;
-        fx.mesh.scale.multiplyScalar(g);
-      }
-      if (fx.spinY) fx.mesh.rotation.y += fx.spinY * dt;
-      if (fx.riseY) fx.mesh.position.y += fx.riseY * dt;
+      if (fx.expandRate) fx.mesh.scale.multiplyScalar(1 + fx.expandRate * dt);
+      if (fx.spinZ) fx.mesh.rotation.z += fx.spinZ * dt;
 
       if (fx.mesh instanceof THREE.Mesh && fx.mesh.material instanceof THREE.Material && 'opacity' in fx.mesh.material) {
-        (fx.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, (fx.life / fx.maxLife) * 0.85);
+        (fx.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, (fx.life / fx.maxLife) * 0.92);
       }
-
       if (fx.life <= 0) {
         this.scene.remove(fx.mesh);
         this.fxList.splice(i, 1);
@@ -2229,23 +2209,23 @@ export class ZeroSecond3DEngine {
     for (const p of this.portals) {
       const vortex = p.mesh.getObjectByName('portalVortex') as THREE.Mesh | undefined;
       if (vortex && vortex.material instanceof THREE.MeshBasicMaterial) {
-        vortex.material.opacity = 0.35 + Math.sin(t * 2 + p.index) * 0.14;
+        vortex.material.opacity = 0.36 + Math.sin(t * 2 + p.index) * 0.15;
       }
     }
     for (const l of this.groundLoots) {
       const cry = l.mesh.getObjectByName('lootCrystal');
       if (cry) {
-        cry.rotation.y += dt * 2.4;
+        cry.rotation.y += dt * 2.5;
         cry.rotation.x += dt * 1.4;
-        cry.position.y = 0.78 + Math.sin(t * 1.8) * 0.16;
+        cry.position.y = 0.92 + Math.sin(t * 1.8) * 0.16;
       }
     }
   }
 
   private spawnRingFx(x: number, z: number, color: number, targetRadius: number, duration: number): void {
     const mesh = new THREE.Mesh(
-      new THREE.RingGeometry(0.4, 0.85, 28),
-      new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, transparent: true, opacity: 0.9 })
+      new THREE.RingGeometry(0.42, 0.92, 28),
+      new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, transparent: true, opacity: 0.92 })
     );
     mesh.rotation.x = -Math.PI / 2;
     mesh.position.set(x, 0.12, z);
@@ -2253,20 +2233,27 @@ export class ZeroSecond3DEngine {
     this.fxList.push({ mesh, life: duration, maxLife: duration, expandRate: targetRadius * 2.1 });
   }
 
-  private spawnFloatingText(x: number, y: number, z: number, text: string, color: string, big: boolean): void {
+  private spawnFloatingText(
+    x: number,
+    y: number,
+    z: number,
+    text: string,
+    color: string,
+    style: 'normal' | 'crit' | 'time' | 'gold'
+  ): void {
     const el = document.createElement('div');
-    el.className = `float-dmg${big ? ' big' : ''}`;
+    el.className = `float-dmg ${style}`;
     el.textContent = text;
     el.style.color = color;
     this.overlayLayer.appendChild(el);
-    this.floatingTexts.push({ el, x, y, z, life: 0.65, maxLife: 0.65 });
+    this.floatingTexts.push({ el, x, y, z, life: 0.72, maxLife: 0.72 });
   }
 
   private updateFloatingTexts(dt: number): void {
     for (let i = this.floatingTexts.length - 1; i >= 0; i -= 1) {
       const ft = this.floatingTexts[i];
       ft.life -= dt;
-      ft.y += dt * 2.4;
+      ft.y += dt * 2.6;
       ft.el.style.opacity = String(Math.max(0, ft.life / ft.maxLife));
       if (ft.life <= 0) {
         ft.el.remove();
@@ -2289,7 +2276,7 @@ export class ZeroSecond3DEngine {
   private projectWorldLabels(): void {
     for (const e of this.enemies) {
       if (e.kind !== 'boss' && e.hp < e.maxHp) {
-        const pos = this.projectToScreen(e.x, e.kind === 'crusher' ? 2.8 : 2.1, e.z);
+        const pos = this.projectToScreen(e.x, e.kind === 'crusher' ? 3.0 : 2.3, e.z);
         e.hpEl.style.display = pos.visible ? 'block' : 'none';
         e.hpEl.style.transform = `translate3d(${pos.sx}px, ${pos.sy}px, 0) translate(-50%, -50%)`;
         const fill = e.hpEl.firstElementChild as HTMLElement | null;
@@ -2299,20 +2286,20 @@ export class ZeroSecond3DEngine {
       }
 
       if (e.chronoMarks > 0) {
-        const mPos = this.projectToScreen(e.x, e.kind === 'boss' ? 4.4 : 2.65, e.z);
+        const mPos = this.projectToScreen(e.x, e.kind === 'boss' ? 4.5 : 2.85, e.z);
         e.markEl.style.display = mPos.visible ? 'block' : 'none';
         e.markEl.style.transform = `translate3d(${mPos.sx}px, ${mPos.sy}px, 0) translate(-50%, -50%)`;
       }
     }
 
     for (const p of this.portals) {
-      const pos = this.projectToScreen(p.x, 3.8, p.z - 0.9);
+      const pos = this.projectToScreen(p.x, 4.1, p.z - 0.9);
       p.labelEl.style.display = pos.visible ? 'flex' : 'none';
       p.labelEl.style.transform = `translate3d(${pos.sx}px, ${pos.sy}px, 0) translate(-50%, -50%)`;
     }
 
     for (const l of this.groundLoots) {
-      const pos = this.projectToScreen(l.x, 2.35, l.z);
+      const pos = this.projectToScreen(l.x, 2.55, l.z);
       l.labelEl.style.display = pos.visible ? 'block' : 'none';
       l.labelEl.style.transform = `translate3d(${pos.sx}px, ${pos.sy}px, 0) translate(-50%, -50%)`;
     }
@@ -2324,13 +2311,14 @@ export class ZeroSecond3DEngine {
     }
   }
 
+  // TRUE 45° DIAGONAL ISOMETRIC CAMERA (matching Ascend to ZERO ref1 & ref2!)
   private updateCamera(dt: number, instant: boolean): void {
     const aspect = this.camera.aspect;
-    // Automatically pull camera out slightly on narrow portrait phones so the full 2.5D room reads cleanly!
-    const portraitZoom = aspect < 0.72 ? 1.42 : aspect < 0.95 ? 1.18 : 0.96;
-    const targetX = this.px * 0.56;
-    const targetY = 18.8 * portraitZoom;
-    const targetZ = this.pz * 0.58 + 16.5 * portraitZoom;
+    const zoom = aspect < 0.72 ? 1.48 : aspect < 0.95 ? 1.24 : 1.02;
+    const dist = 16.2 * zoom;
+    const targetX = this.px * 0.62 + dist;
+    const targetY = 19.6 * zoom;
+    const targetZ = this.pz * 0.62 + dist;
 
     let shakeX = 0;
     let shakeZ = 0;
@@ -2348,26 +2336,34 @@ export class ZeroSecond3DEngine {
       this.camera.position.y += (targetY - this.camera.position.y) * lerp;
       this.camera.position.z += (targetZ + shakeZ - this.camera.position.z) * lerp;
     }
-    this.camera.lookAt(this.px * 0.42, 0.35, this.pz * 0.46 - 0.8);
+    this.camera.lookAt(this.px * 0.52, 0.55, this.pz * 0.52);
   }
 
-  private getMoveInput(): { mx: number; mz: number } {
-    let mx = this.joyX;
-    let mz = this.joyY;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) mx -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) mx += 1;
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) mz -= 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) mz += 1;
-    const len = Math.hypot(mx, mz);
+  // Maps screen-space joystick/WASD into 45° diagonal isometric XZ world space!
+  private getMoveInput(): { mx: number; mz: number; screenX: number } {
+    let sx = this.joyX;
+    let sy = this.joyY;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) sx -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) sx += 1;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) sy -= 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) sy += 1;
+
+    const len = Math.hypot(sx, sy);
     if (len > 1) {
-      mx /= len;
-      mz /= len;
+      sx /= len;
+      sy /= len;
     }
-    return { mx, mz };
+
+    // 45° SE->NW camera transform:
+    // screen right (+sx) -> (+0.707, -0.707)
+    // screen down  (+sy) -> (+0.707, +0.707)
+    const mx = (sx + sy) * 0.7071;
+    const mz = (sy - sx) * 0.7071;
+    return { mx, mz, screenX: sx };
   }
 
   private stepWithCollisions(x: number, z: number, dx: number, dz: number): { x: number; z: number } {
-    const pad = 0.72;
+    const pad = 0.85;
     let nx = THREE.MathUtils.clamp(x + dx, -ROOM_HALF_W + pad, ROOM_HALF_W - pad);
     if (this.hitsObstacle(nx, z, 0.52)) nx = x;
     let nz = THREE.MathUtils.clamp(z + dz, -ROOM_HALF_D + pad, ROOM_HALF_D - pad);
@@ -2377,9 +2373,7 @@ export class ZeroSecond3DEngine {
 
   private hitsObstacle(x: number, z: number, r: number): boolean {
     for (const o of this.obstacles) {
-      if (Math.abs(x - o.x) < o.halfW + r && Math.abs(z - o.z) < o.halfD + r) {
-        return true;
-      }
+      if (Math.abs(x - o.x) < o.halfW + r && Math.abs(z - o.z) < o.halfD + r) return true;
     }
     return false;
   }
@@ -2535,7 +2529,11 @@ export class ZeroSecond3DEngine {
       skill2CdSec: this.skill2Cd,
       skill2MaxCdSec: this.avatar.skill2.cooldownSec * cdMult,
       equippedWeapon: this.equippedWeapon,
-      bossName: boss ? (this.zeroDepth > 0 ? `ZERO 第 ${this.zeroDepth} 層・次元審判機` : 'BOSS・次元審判機') : null,
+      bossName: boss
+        ? this.zeroDepth > 0
+          ? `ZERO 第 ${this.zeroDepth} 層・次元審判機`
+          : 'BOSS・次元審判機'
+        : null,
       bossHpRatio: boss ? Math.max(0, boss.hp / boss.maxHp) : 0,
       bannerText: this.bannerText,
       nearbyPortal: nearPortal
