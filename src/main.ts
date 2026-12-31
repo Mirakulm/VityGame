@@ -991,7 +991,7 @@ async function handleManualSignIn(): Promise<void> {
   if (!res.user && res.message) showAuthBanner(res.message, Boolean(res.needsStandaloneBrowser));
 }
 
-// ==================== INITIALIZE v5.0 ENGINE ====================
+// ==================== INITIALIZE v6.0 ENGINE ====================
 const engine = new ZeroSecond3DEngine(gameRoot, {
   onHudUpdate: renderHud,
   onCutIn: triggerCutInBanner,
@@ -1013,11 +1013,11 @@ const engine = new ZeroSecond3DEngine(gameRoot, {
   onRunOver: showRunOverModal,
 });
 
-// Dedicated Left-Thumb Virtual Joystick
+// Floating Left-Half Virtual Joystick (anchors wherever left thumb touches!)
 let activeJoyPointerId: number | null = null;
 let joyCenterX = 0;
 let joyCenterY = 0;
-const JOY_MAX_DIST = 42;
+const JOY_MAX_DIST = 44;
 
 function updateJoystickFromPointer(clientX: number, clientY: number): void {
   const dx = clientX - joyCenterX;
@@ -1040,9 +1040,19 @@ joystickZone.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   activeJoyPointerId = e.pointerId;
   joystickZone.setPointerCapture(e.pointerId);
-  const rect = joyRing.getBoundingClientRect();
-  joyCenterX = rect.left + rect.width / 2;
-  joyCenterY = rect.top + rect.height / 2;
+
+  const zoneRect = joystickZone.getBoundingClientRect();
+  const halfRing = 48;
+  const localX = Math.max(halfRing, Math.min(zoneRect.width - halfRing, e.clientX - zoneRect.left));
+  const localY = Math.max(halfRing, Math.min(zoneRect.height - halfRing, e.clientY - zoneRect.top));
+
+  joyRing.style.left = `${localX - halfRing}px`;
+  joyRing.style.top = `${localY - halfRing}px`;
+  joyRing.style.bottom = 'auto';
+  joystickZone.classList.add('active');
+
+  joyCenterX = zoneRect.left + localX;
+  joyCenterY = zoneRect.top + localY;
   updateJoystickFromPointer(e.clientX, e.clientY);
 });
 
@@ -1055,6 +1065,10 @@ joystickZone.addEventListener('pointermove', (e) => {
 const resetJoy = (e: PointerEvent) => {
   if (e.pointerId !== activeJoyPointerId) return;
   activeJoyPointerId = null;
+  joystickZone.classList.remove('active');
+  joyRing.style.left = '';
+  joyRing.style.top = '';
+  joyRing.style.bottom = '';
   joyKnob.style.transform = 'translate(0px, 0px)';
   engine.setJoystickVector(0, 0);
 };

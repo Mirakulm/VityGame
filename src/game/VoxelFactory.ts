@@ -29,7 +29,10 @@ export interface ArticulatedHeroRig {
   droneOrbit: THREE.Group;
   swordOrbit: THREE.Group;
   aegisOrbit: THREE.Group;
-  shieldDome: THREE.Mesh;
+  guardHexRing: THREE.Mesh;
+  shieldFlash: THREE.Mesh;
+  guideArrow: THREE.Group;
+  guideArrowMat: THREE.MeshBasicMaterial;
   petContainer: THREE.Group;
   accentColor: number;
 }
@@ -67,6 +70,7 @@ export interface FixedMapLayout {
 }
 
 const unitBox = new THREE.BoxGeometry(1, 1, 1);
+unitBox.userData.shared = true;
 const slashTexCache = new Map<number, THREE.CanvasTexture>();
 const faceTexCache = new Map<AvatarId, THREE.CanvasTexture>();
 let hazardWarningTexCache: THREE.CanvasTexture | null = null;
@@ -718,13 +722,51 @@ export function createHeroVoxelRig(
   aegisOrbit.position.y = 1.1;
   root.add(aegisOrbit);
 
-  const shieldDome = new THREE.Mesh(
-    new THREE.SphereGeometry(1.38, 16, 12),
-    new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.16, wireframe: true })
+  // Sleek non-obstructing hexagonal Guard Ring on the floor (replaces face-covering wireframe sphere!)
+  const guardHexRing = new THREE.Mesh(
+    new THREE.RingGeometry(1.06, 1.19, 6),
+    new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    })
   );
-  shieldDome.position.y = 1.18;
-  shieldDome.visible = false;
-  root.add(shieldDome);
+  guardHexRing.rotation.x = -Math.PI / 2;
+  guardHexRing.position.y = 0.055;
+  root.add(guardHexRing);
+
+  // Brief impact energy shield flash (ONLY visible for 0.25s when blocking a hit!)
+  const shieldFlash = new THREE.Mesh(
+    new THREE.SphereGeometry(1.42, 16, 12),
+    new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.34,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  shieldFlash.position.y = 1.15;
+  shieldFlash.visible = false;
+  root.add(shieldFlash);
+
+  // Futuristic Objective Guidance Chevron orbiting hero's feet (points to NPC / Boss / ZERO Gate!)
+  const guideArrow = new THREE.Group();
+  guideArrow.position.y = 0.12;
+  const guideArrowMat = new THREE.MeshBasicMaterial({
+    color: 0x34d399,
+    transparent: true,
+    opacity: 0.9,
+    depthWrite: false,
+  });
+  const chevron = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.56, 4), guideArrowMat);
+  chevron.rotation.x = Math.PI / 2;
+  chevron.scale.set(1, 1, 0.35);
+  chevron.position.set(0, 0, 1.62);
+  guideArrow.add(chevron);
+  root.add(guideArrow);
 
   const petContainer = new THREE.Group();
   petContainer.position.set(-1.55, 1.55, -0.9);
@@ -749,7 +791,10 @@ export function createHeroVoxelRig(
     droneOrbit,
     swordOrbit,
     aegisOrbit,
-    shieldDome,
+    guardHexRing,
+    shieldFlash,
+    guideArrow,
+    guideArrowMat,
     petContainer,
     accentColor: av.accentColor,
   };
@@ -790,6 +835,56 @@ export function createHeroAfterimageMesh(colorHex: number, opacity = 0.58): THRE
 }
 
 // ==================== 3D SKILL VFX PREFABS ====================
+// Iconic Time-Stop Delayed Slash Mark etched onto frozen enemies!
+export function createSlashMarkMesh(colorNum: number): THREE.Group {
+  const g = new THREE.Group();
+  const mat1 = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.95,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const mat2 = new THREE.MeshBasicMaterial({
+    color: colorNum,
+    transparent: true,
+    opacity: 0.9,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const bar1 = new THREE.Mesh(unitBox, mat1);
+  bar1.scale.set(2.3, 0.09, 0.09);
+  bar1.rotation.z = 0.68;
+  const glow1 = new THREE.Mesh(unitBox, mat2);
+  glow1.scale.set(2.5, 0.22, 0.14);
+  glow1.rotation.z = 0.68;
+  const bar2 = new THREE.Mesh(unitBox, mat1);
+  bar2.scale.set(2.1, 0.08, 0.08);
+  bar2.rotation.z = -0.68;
+  const glow2 = new THREE.Mesh(unitBox, mat2);
+  glow2.scale.set(2.3, 0.2, 0.14);
+  glow2.rotation.z = -0.68;
+  g.add(glow1, bar1, glow2, bar2);
+  return g;
+}
+
+// Glowing scorch / frost impact scar left on lab floor after heavy strikes!
+export function createGroundScarMesh(colorNum: number, radius: number): THREE.Mesh {
+  const m = new THREE.Mesh(
+    new THREE.CircleGeometry(radius, 20),
+    new THREE.MeshBasicMaterial({
+      color: colorNum,
+      transparent: true,
+      opacity: 0.42,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  m.rotation.x = -Math.PI / 2;
+  m.position.y = 0.045;
+  return m;
+}
+
 export function createPhantomSwordMesh(colorNum: number): THREE.Group {
   const g = new THREE.Group();
   const blade = makeBox(0.16, 0.08, 1.55, 0xffffff, { emissive: colorNum, emissiveIntensity: 1.7 });
@@ -1330,6 +1425,30 @@ export function createFixedLabWorld(zeroDepth: number): FixedMapLayout {
       maxZ: b.cz + b.d / 2 + 1.2,
     });
   }
+
+  // Subtle ambient neon cyber-sparks hovering above the 5-zone lab!
+  const emberCount = 140;
+  const emberPositions = new Float32Array(emberCount * 3);
+  for (let i = 0; i < emberCount; i += 1) {
+    emberPositions[i * 3] = -36 + Math.random() * 72;
+    emberPositions[i * 3 + 1] = 0.6 + Math.random() * 5.8;
+    emberPositions[i * 3 + 2] = -36 + Math.random() * 52;
+  }
+  const emberGeo = new THREE.BufferGeometry();
+  emberGeo.setAttribute('position', new THREE.BufferAttribute(emberPositions, 3));
+  const emberPoints = new THREE.Points(
+    emberGeo,
+    new THREE.PointsMaterial({
+      color: zeroDepth > 0 ? 0xe879f9 : 0x67e8f9,
+      size: 0.24,
+      transparent: true,
+      opacity: 0.62,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  emberPoints.name = 'ambientEmbers';
+  group.add(emberPoints);
 
   return { group, walkableRects, obstacles };
 }
