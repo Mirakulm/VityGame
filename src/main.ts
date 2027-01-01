@@ -754,10 +754,8 @@ function renderHud(hud: HudSnapshot): void {
   hudTimerLabel.textContent = hud.timeStopActive ? 'TIME FROZEN' : 'REMAINING TIME';
   timeStopVignette.classList.toggle('hidden', !hud.timeStopActive);
 
-  hudZone.textContent =
-    hud.zeroDepth > 0
-      ? `Z${hud.zeroDepth} ${hud.biomeName}・${hud.zoneShort}`
-      : `${hud.biomeName}・${hud.zoneShort}`;
+  const conciseZone = hud.zoneShort.startsWith('入口・') ? hud.biomeName : hud.zoneShort;
+  hudZone.textContent = hud.zeroDepth > 0 ? `Z${hud.zeroDepth}・${conciseZone}` : conciseZone;
   hudZone.classList.toggle('zero-dim', hud.zeroDepth > 0 || hud.zoneLevel >= 10);
   hudGold.textContent = `◆ ${hud.gold}`;
   hudKills.textContent = `☠ ${hud.kills}`;
@@ -807,7 +805,7 @@ function renderHud(hud: HudSnapshot): void {
 
   const xpPct = Math.min(100, Math.round((hud.xp / Math.max(1, hud.xpNeeded)) * 100));
   hudXpFill.style.width = `${xpPct}%`;
-  hudXpText.textContent = `LV.${hud.level} ・ ${hud.score.toLocaleString()} PTS`;
+  hudXpText.textContent = `LV.${hud.level}・${hud.score.toLocaleString()}`;
 
   // Active 3D Roguelike Skill Badges Strip
   if (hud.activeSkills.length > 0) {
