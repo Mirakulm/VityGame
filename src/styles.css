@@ -19,6 +19,13 @@
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+button,
+a {
+  touch-action: manipulation;
 }
 
 html,
@@ -29,10 +36,17 @@ body,
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
   background: var(--bg-deep);
   color: var(--text-main);
   font-family: 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', system-ui, -apple-system, sans-serif;
   touch-action: none;
+}
+
+html,
+body {
+  position: fixed;
+  inset: 0;
 }
 
 #game-root {
@@ -41,12 +55,19 @@ body,
   width: 100%;
   height: 100%;
   z-index: 1;
+  touch-action: none;
 }
 
 #game-root canvas {
   display: block;
   width: 100% !important;
   height: 100% !important;
+  touch-action: none;
+}
+
+.hud,
+.hud * {
+  touch-action: none;
 }
 
 .hidden {

@@ -1295,6 +1295,98 @@ btnSkill3.addEventListener('pointerdown', (e) => {
 btnAimToggle.addEventListener('click', () => engine.toggleManualAim());
 btnEnterPortal.addEventListener('click', () => engine.enterZeroNextLayer());
 
+// ==================== MOBILE ANTI-ZOOM & MULTI-TOUCH LOCK ====================
+// Prevents accidental browser pinch-to-zoom and double-tap zoom during two-thumb gameplay
+// across iOS Safari, Android Chrome, Samsung Internet, and in-app WebViews.
+function isInsideScrollablePanel(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return Boolean(target.closest('.overlay:not(.hidden), .modal-card'));
+}
+
+function isTopHudClickControl(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return Boolean(
+    target.closest('#btn-aim-toggle, #btn-mute, #btn-pause, #btn-gear-drawer, #btn-enter-portal')
+  );
+}
+
+function resetViewportZoomIfNeeded(): void {
+  window.scrollTo(0, 0);
+  if (window.visualViewport && window.visualViewport.scale > 1.01) {
+    const vp = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+    if (vp) {
+      vp.setAttribute(
+        'content',
+        'width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover'
+      );
+    }
+  }
+}
+
+(function setupMobileZoomLock(): void {
+  const preventEvent = (e: Event) => {
+    e.preventDefault();
+  };
+
+  // iOS Safari proprietary pinch-zoom gesture events
+  document.addEventListener('gesturestart', preventEvent, { passive: false });
+  document.addEventListener('gesturechange', preventEvent, { passive: false });
+  document.addEventListener('gestureend', preventEvent, { passive: false });
+
+  // Block native double-click zoom and long-press context menu during battle
+  document.addEventListener('dblclick', preventEvent, { passive: false });
+  document.addEventListener('contextmenu', (e) => {
+    if (!isInsideScrollablePanel(e.target)) {
+      e.preventDefault();
+    }
+  });
+
+  // Block Ctrl+Wheel pinch zoom emulation
+  window.addEventListener(
+    'wheel',
+    (e) => {
+      if (e.ctrlKey) e.preventDefault();
+    },
+    { passive: false }
+  );
+
+  // Block two-finger pinch-zoom while allowing single-finger scroll inside Hangar/Modals
+  document.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches.length >= 2 && !isTopHudClickControl(e.target)) {
+        e.preventDefault();
+      }
+    },
+    { passive: false }
+  );
+
+  document.addEventListener(
+    'touchmove',
+    (e) => {
+      if (e.touches.length >= 2 || !isInsideScrollablePanel(e.target)) {
+        e.preventDefault();
+      }
+    },
+    { passive: false }
+  );
+
+  // Block rapid double-tap zoom on battle buttons and canvas while preserving modal/top-bar clicks
+  let lastBattleTouchEnd = 0;
+  document.addEventListener(
+    'touchend',
+    (e) => {
+      if (isInsideScrollablePanel(e.target) || isTopHudClickControl(e.target)) return;
+      const now = performance.now();
+      if (now - lastBattleTouchEnd <= 350) {
+        e.preventDefault();
+      }
+      lastBattleTouchEnd = now;
+    },
+    { passive: false }
+  );
+})();
+
 // Auth & Cloud Subscriptions
 watchAuthState((user) => {
   unsubProfile?.();
@@ -1404,6 +1496,7 @@ document.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((btn) => {
 });
 
 function launchGameRun(): void {
+  resetViewportZoomIfNeeded();
   soundEngine.init();
   syncHeroVisuals();
   hangarOverlay.classList.add('hidden');
