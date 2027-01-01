@@ -77,8 +77,11 @@
             </div>
           </div>
 
-          <!-- Active 3D Roguelike Skill Modules Bar -->
+          <!-- Active 3D Roguelike Skill & Super Evolution Badges Bar -->
           <div id="hud-skills-strip" class="hud-skills-strip hidden"></div>
+
+          <!-- Daily Mutator / Active Zero Trial Strip -->
+          <div id="hud-daily-strip" class="hud-daily-strip hidden"></div>
 
           <!-- Boss HP & Stagger/Break Bar -->
           <div id="boss-hp-wrap" class="boss-hp-wrap hidden">
@@ -170,7 +173,7 @@
             <div class="keyart-gradient"></div>
             <div class="keyart-overlay-content">
               <div class="brand-block">
-                <span class="brand-kicker">v7.0 圓潤立體 3D 角色・每層隨機迷宮與 4 輪換 BOSS・可視化穿裝</span>
+                <span class="brand-kicker">v8.0 超武覺醒・祭壇黑市・每日同種子・鍛造昇階・3D 造型與賽季戰令</span>
                 <h1 class="brand-title">零秒行動 <span>ZERO SECOND</span></h1>
               </div>
               <div class="auth-block" id="auth-block">
@@ -191,57 +194,87 @@
               <strong id="profile-gold" class="stat-val gold">0</strong>
             </div>
             <div class="profile-stat">
-              <span class="stat-label">最高積分</span>
-              <strong id="profile-best-score" class="stat-val cyan">0</strong>
+              <span class="stat-label">零秒結晶</span>
+              <strong id="profile-crystals" class="stat-val cyan">180</strong>
             </div>
             <div class="profile-stat">
-              <span class="stat-label">最深區域</span>
-              <strong id="profile-best-wave" class="stat-val">LV.1</strong>
+              <span class="stat-label">賽季戰令</span>
+              <strong id="profile-pass-lv" class="stat-val rose">LV.1</strong>
             </div>
             <div class="profile-stat">
-              <span class="stat-label">ZERO 次元</span>
-              <strong id="profile-best-zero" class="stat-val rose">0 層</strong>
+              <span class="stat-label">最深 / 最高</span>
+              <strong id="profile-best-zero" class="stat-val">0層・0</strong>
             </div>
           </div>
 
           <nav class="hangar-tabs" role="tablist">
-            <button class="tab-btn active" data-tab="play" type="button" role="tab">地下堡壘</button>
-            <button class="tab-btn" data-tab="vault" type="button" role="tab">❄️ 冷凍庫</button>
-            <button class="tab-btn" data-tab="upgrades" type="button" role="tab">時光機</button>
-            <button class="tab-btn" data-tab="leaderboard" type="button" role="tab">排行</button>
-            <button class="tab-btn" data-tab="tactics" type="button" role="tab">診斷</button>
+            <button class="tab-btn active" data-tab="play" type="button" role="tab">⚔️ 堡壘</button>
+            <button class="tab-btn" data-tab="shop" type="button" role="tab">👑 戰令造型</button>
+            <button class="tab-btn" data-tab="vault" type="button" role="tab">🔥 鍛造倉</button>
+            <button class="tab-btn" data-tab="upgrades" type="button" role="tab">📖 圖鑑強化</button>
+            <button class="tab-btn" data-tab="leaderboard" type="button" role="tab">🏆 排行</button>
+            <button class="tab-btn" data-tab="tactics" type="button" role="tab">🤖 診斷</button>
           </nav>
 
           <section id="tab-play" class="tab-panel active">
             <div id="permanent-loadout-strip" class="perm-loadout-strip"></div>
+
+            <!-- Daily Global Seed Challenge Spotlight Card -->
+            <div id="daily-challenge-card" class="daily-challenge-card"></div>
+
             <div class="section-caption">
-              4 位化身擁有截然不同的專屬操作機制！善用「極限閃避」、「繞背破盾」與「Boss 破防硬直」征服每層隨機生成迷宮：
+              選擇化身出擊！搭配對應武器與 LV.3 技能可觸發「★ 超武覺醒」，迷宮中更藏有時間祭壇與黑市商人：
             </div>
             <div id="avatar-grid" class="avatar-grid"></div>
-            <div class="launch-bar">
+            <div class="launch-bar dual-launch">
               <button id="btn-start-game" class="primary-cta" type="button">
-                <span>進入隨機迷宮（32.0 秒零秒挑戰）</span>
-                <small>極限閃避・繞背破盾・4 大角色專屬玩法・戰場即時檢視裝備</small>
+                <span>⚔️ 進入隨機迷宮（32.0 秒）</span>
+                <small>超武覺醒・祭壇黑市・3D 造型即時套用</small>
+              </button>
+              <button id="btn-start-daily" class="daily-cta" type="button">
+                <span>📅 今日每日挑戰</span>
+                <small>全服同種子・首通 +350 戰令經驗</small>
               </button>
             </div>
+          </section>
+
+          <!-- NEW v8.0 Monetization Prototype: Season Battle Pass + VIP Privilege + 3D Skin & Slash VFX Wardrobe -->
+          <section id="tab-shop" class="tab-panel">
+            <div id="shop-feedback" class="status-note hidden"></div>
+            <div id="shop-currency-bar" class="shop-currency-bar"></div>
+            <div id="shop-privilege-grid" class="shop-privilege-grid"></div>
+            <div class="vault-subhead">🎟️ S1 賽季通行證「零秒覺醒」（免費軌 vs 尊榮黃金軌・打局自動升等領獎）</div>
+            <div id="season-pass-header" class="season-pass-header"></div>
+            <div id="season-pass-list" class="season-pass-list"></div>
+            <div class="vault-subhead">🎭 3D 角色造型衣櫃（支援「🎟️ 免費體驗 1 局」・進場 3D 塗裝與頭飾雙翼即時變化！）</div>
+            <div id="skin-wardrobe-grid" class="wardrobe-grid"></div>
+            <div class="vault-subhead">⚔️ 3D 斬擊與必殺刀光特效（即時改變戰場光刃拖尾色彩）</div>
+            <div id="vfx-wardrobe-grid" class="wardrobe-grid"></div>
           </section>
 
           <section id="tab-vault" class="tab-panel">
             <div id="vault-npc-banner" class="vault-npc-banner"></div>
             <div id="vault-feedback" class="status-note hidden"></div>
-            <div class="vault-subhead">⚡ 永久裝備庫（已轉化・往後每局自帶出擊・3D 角色即時穿戴外觀！）</div>
+            <div class="vault-subhead">🔥 永久裝備鍛造庫（支援「三合一免費昇階 / 金幣淬煉至神話紅裝」與「🔒 鎖詞綴洗鍊」）</div>
             <div id="permanent-gear-grid" class="vault-grid"></div>
-            <div class="vault-subhead">❄️ 冷凍存倉區（地城冷凍帶回・消耗金幣轉化永久裝備）</div>
+            <div class="vault-subhead" id="frozen-vault-subhead">❄️ 冷凍存倉區（地城冷凍帶回・消耗金幣轉化永久裝備）</div>
             <div id="frozen-gear-grid" class="vault-grid"></div>
           </section>
 
           <section id="tab-upgrades" class="tab-panel">
-            <div class="section-caption">在地下堡壘消耗金幣永久強化時光機上限、武裝傷害與幸運值</div>
+            <div class="section-caption">消耗金幣永久強化時光機上限、武裝傷害與幸運值</div>
             <div id="upgrade-grid" class="upgrade-grid"></div>
+            <div class="vault-subhead" style="margin-top: 10px">📖 超武覺醒配方 ＆ BOSS 討伐圖鑑（每解鎖 1 項永久全傷害 +2%、掉寶 +2%）</div>
+            <div id="codex-mastery-banner" class="codex-mastery-banner"></div>
+            <div id="codex-grid" class="codex-grid"></div>
           </section>
 
           <section id="tab-leaderboard" class="tab-panel">
-            <div class="section-caption">ZERO 次元積分排行榜</div>
+            <div class="lb-mode-row">
+              <button id="btn-lb-daily" class="lb-mode-btn active" type="button">📅 今日每日挑戰排行</button>
+              <button id="btn-lb-all" class="lb-mode-btn" type="button">🌌 ZERO 總積分排行</button>
+            </div>
+            <div id="leaderboard-caption" class="section-caption">今日全球同種子零秒挑戰排行榜</div>
             <div id="leaderboard-content" class="list-panel"></div>
           </section>
 
@@ -249,6 +282,48 @@
             <div class="section-caption">AI 流派診斷歷史報告</div>
             <div id="tactics-content" class="list-panel"></div>
           </section>
+        </div>
+      </div>
+
+      <!-- NEW v8.0 Dungeon Random Event Modal (Time Altar / Black Market / Trial Monolith) -->
+      <div id="event-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="迷宮隨機事件抉擇">
+        <div class="modal-card compact-modal event-modal-card">
+          <span class="modal-kicker" id="event-kicker">DUNGEON EVENT・倒數已暫停</span>
+          <h2 class="modal-title" id="event-title">🩸 時間祭壇</h2>
+          <p class="modal-desc" id="event-desc"></p>
+          <div id="event-choices" class="event-choices"></div>
+        </div>
+      </div>
+
+      <!-- NEW v8.0 Once-Per-Run Miracle Revive Modal (Rewarded Prototype / VIP Free) -->
+      <div id="revive-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="零秒奇蹟續命">
+        <div class="modal-card compact-modal revive-modal-card">
+          <span class="modal-kicker">ZERO MIRACLE・單局一次逆轉機會</span>
+          <h2 class="modal-title" style="color: var(--gold)">⚡ 時間歸零！發動奇蹟續命？</h2>
+          <p class="modal-desc" id="revive-desc">立即倒流時間回復 +15.0 秒、護盾補滿、時停 100% 並震飛周圍彈幕！</p>
+          <div class="loot-actions-stack">
+            <button id="btn-accept-revive" class="primary-cta" type="button">
+              <span id="revive-cta-title">⚡ 領取激勵續命（+15.0s・原型免費）</span>
+              <small id="revive-cta-sub">未來正式版對應激勵廣告或 VIP 永久免廣告特權</small>
+            </button>
+            <button id="btn-decline-revive" class="secondary-btn" type="button">放棄續命，直接前往結算</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- NEW v8.0 Permanent Gear Affix Reforge Modal -->
+      <div id="reforge-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="裝備詞綴洗鍊工坊">
+        <div class="modal-card compact-modal">
+          <div class="modal-header">
+            <div>
+              <span class="modal-kicker">AFFIX FORGE・點選詞綴可鎖定 1 條保留</span>
+              <h2 class="modal-title" id="reforge-title">✨ 裝備詞綴洗鍊</h2>
+            </div>
+            <button id="btn-close-reforge" class="ghost-mini-btn" type="button">✕ 關閉</button>
+          </div>
+          <div id="reforge-feedback" class="status-note hidden"></div>
+          <div id="reforge-body" class="reforge-body"></div>
+          <button id="btn-do-reforge" class="primary-cta" type="button">🎲 洗鍊詞綴 (◆ 55)</button>
         </div>
       </div>
 
@@ -301,7 +376,7 @@
         <div class="modal-card compact-modal">
           <h2 class="modal-title">行動已暫停</h2>
           <p class="modal-desc">
-            操作秘訣：對著彈幕或紅圈瞬間按「衝刺」可觸發<strong>極限閃避</strong>（+1.2s 與技能刷新）；面對舉盾敵人務必<strong>繞背</strong>或用職業破盾技！鍵盤：WASD 移動、空白鍵時停、Shift 衝刺、J/K/L 放招。
+            操作秘訣：對著彈幕或紅圈瞬間按「衝刺」可觸發<strong>極限閃避</strong>（+1.2s 與技能刷新）；面對舉盾敵人務必<strong>繞背</strong>或用職業破盾技！將對應技能升到 LV.3 即可觸發<strong>★ 超武覺醒</strong>！
           </p>
           <div class="modal-actions-stack">
             <button id="btn-resume" class="primary-cta" type="button">繼續行動</button>
@@ -315,6 +390,7 @@
         <div class="modal-card gameover-card">
           <span class="modal-kicker" id="go-kicker">TIME DEPLETED・倒數歸零傳回堡壘</span>
           <h2 class="modal-title" id="go-title">行動結算</h2>
+          <div id="go-retention-banner" class="go-retention-banner hidden"></div>
           <div class="go-stats-grid" id="go-stats-grid"></div>
           <div class="go-chips-row" id="go-chips-row"></div>
 
@@ -335,7 +411,7 @@
           </div>
           <div class="go-footer-actions">
             <button id="btn-play-again" class="primary-cta" type="button">再次出擊</button>
-            <button id="btn-back-hangar" class="secondary-btn" type="button">回基地管理冷凍裝備</button>
+            <button id="btn-back-hangar" class="secondary-btn" type="button">回堡壘鍛造／領戰令</button>
           </div>
         </div>
       </div>

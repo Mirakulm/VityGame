@@ -5,6 +5,7 @@ import {
   BOSS_SPECS,
   type BiomeSpec,
   type BossSpec,
+  type DungeonEventKind,
   type EnemyKind,
   type GearSlot,
 } from '../data/gameData';
@@ -39,6 +40,7 @@ export interface ProceduralRoom {
   }[];
   crates: { x: number; z: number }[];
   nodePos: { x: number; z: number } | null;
+  eventShrine: { id: string; kind: DungeonEventKind; x: number; z: number; label: string } | null;
 }
 
 export interface ProceduralBridge {
@@ -415,6 +417,34 @@ export function generateProceduralDungeon(zeroDepth: number, seedOverride?: numb
       crates.push({ x: cx + (rand() < 0.5 ? 6.8 : -6.8), z: cz + (rand() < 0.5 ? 6.6 : -6.6) });
     }
 
+    let eventShrine: ProceduralRoom['eventShrine'] = null;
+    if (role === 'vault') {
+      const kind: DungeonEventKind = rand() < 0.55 ? 'time_altar' : 'black_market';
+      eventShrine = {
+        id: `ev_${cell.key}`,
+        kind,
+        x: cx,
+        z: cz - 1.2,
+        label: kind === 'time_altar' ? '🩸 時間祭壇（獻秒換神裝）' : '🕶️ 黑市軍火商',
+      };
+    } else if (role === 'elite') {
+      const roll = rand();
+      const kind: DungeonEventKind =
+        roll < 0.45 ? 'trial_monolith' : roll < 0.78 ? 'black_market' : 'time_altar';
+      eventShrine = {
+        id: `ev_${cell.key}`,
+        kind,
+        x: cx,
+        z: cz,
+        label:
+          kind === 'trial_monolith'
+            ? '⚡ 零秒試煉碑（高壓賞金）'
+            : kind === 'black_market'
+              ? '🕶️ 黑市軍火商'
+              : '🩸 時間祭壇（獻秒換神裝）',
+      };
+    }
+
     const room: ProceduralRoom = {
       id: cell.key,
       gx: cell.gx,
@@ -435,6 +465,7 @@ export function generateProceduralDungeon(zeroDepth: number, seedOverride?: numb
       chests,
       crates,
       nodePos: role === 'node' ? { x: cx, z: cz } : null,
+      eventShrine,
     };
 
     rooms.push(room);

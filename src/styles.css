@@ -1079,17 +1079,24 @@ body {
 
 .hangar-tabs {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 5px;
 }
 
+@media (min-width: 680px) {
+  .hangar-tabs {
+    grid-template-columns: repeat(6, 1fr);
+  }
+}
+
 .tab-btn {
-  padding: 9px 4px;
+  padding: 8px 4px;
   border: 1px solid var(--border-subtle);
   background: rgba(15, 23, 42, 0.85);
   color: var(--text-muted);
   font-weight: 800;
-  font-size: 0.78rem;
+  font-size: 0.74rem;
+  border-radius: 6px;
   cursor: pointer;
 }
 
@@ -1795,4 +1802,494 @@ body {
   font-size: 0.72rem;
   color: #cffafe;
   line-height: 1.38;
+}
+
+/* ==================== v8.0 EVOLUTIONS, EVENTS, DAILY, FORGE, WARDROBE & BATTLE PASS ==================== */
+.world-event-tag {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 0.72rem;
+  font-weight: 900;
+  white-space: nowrap;
+  will-change: transform;
+  background: rgba(15, 23, 42, 0.95);
+  border: 1.5px solid #c084fc;
+  color: #f5d0fe;
+  box-shadow: 0 0 16px rgba(192, 132, 252, 0.55);
+}
+.world-event-tag.ev-time_altar {
+  border-color: var(--rose);
+  color: #fecdd3;
+  box-shadow: 0 0 18px rgba(251, 113, 133, 0.6);
+}
+.world-event-tag.ev-black_market {
+  border-color: var(--gold);
+  color: #fef08a;
+  box-shadow: 0 0 18px rgba(250, 204, 21, 0.6);
+}
+.world-event-tag.ev-trial_monolith {
+  border-color: var(--cyan);
+  color: #cffafe;
+  box-shadow: 0 0 18px rgba(34, 211, 238, 0.6);
+}
+
+.active-skill-badge.evo-badge {
+  border-color: var(--gold);
+  background: linear-gradient(135deg, rgba(161, 98, 7, 0.92), rgba(159, 18, 57, 0.92));
+  color: #fef08a;
+  box-shadow: 0 0 12px rgba(250, 204, 21, 0.6);
+}
+
+.hud-daily-strip {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: rgba(30, 27, 75, 0.92);
+  border: 1px solid var(--gold);
+  color: #fef08a;
+  font-size: 0.66rem;
+  font-weight: 900;
+  white-space: nowrap;
+  max-width: calc(100% - 84px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.daily-challenge-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(30, 27, 75, 0.92), rgba(15, 23, 42, 0.95));
+  border: 1.5px solid rgba(250, 204, 21, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.daily-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.82rem;
+  font-weight: 900;
+  color: #fef08a;
+}
+.daily-card-desc {
+  font-size: 0.74rem;
+  color: #e2e8f0;
+  line-height: 1.4;
+}
+.daily-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.7rem;
+  color: var(--cyan);
+  font-weight: 800;
+}
+
+.launch-bar.dual-launch {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  gap: 8px;
+}
+
+.daily-cta {
+  width: 100%;
+  padding: 11px 10px;
+  border: 1.5px solid #c084fc;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #581c87, #be185d);
+  color: #ffffff;
+  font-weight: 900;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  box-shadow: 0 6px 20px rgba(192, 132, 252, 0.32);
+}
+.daily-cta span { font-size: 0.86rem; }
+.daily-cta small { font-size: 0.65rem; opacity: 0.9; font-weight: 700; }
+
+/* Shop, VIP Privilege, Battle Pass & Wardrobe */
+.shop-currency-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid var(--border-gold);
+}
+.currency-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.8rem;
+  font-weight: 900;
+}
+.supply-btn {
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--emerald);
+  background: rgba(6, 78, 59, 0.78);
+  color: #a7f3d0;
+  font-size: 0.73rem;
+  font-weight: 900;
+  cursor: pointer;
+}
+.supply-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.shop-privilege-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+@media (min-width: 640px) {
+  .shop-privilege-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.priv-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: linear-gradient(145deg, rgba(17, 24, 39, 0.95), rgba(30, 27, 75, 0.9));
+  border: 1.5px solid rgba(250, 204, 21, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.priv-card.owned {
+  border-color: var(--emerald);
+}
+.priv-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 0.86rem;
+  font-weight: 900;
+  color: #fef08a;
+}
+.priv-desc {
+  font-size: 0.74rem;
+  color: #cbd5e1;
+  line-height: 1.42;
+}
+.priv-action-btn {
+  align-self: flex-start;
+  padding: 6px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--gold);
+  background: linear-gradient(135deg, rgba(202, 138, 4, 0.92), rgba(234, 88, 12, 0.92));
+  color: #fff;
+  font-size: 0.76rem;
+  font-weight: 900;
+  cursor: pointer;
+}
+.priv-action-btn.owned {
+  border-color: var(--emerald);
+  background: rgba(6, 78, 59, 0.75);
+  color: #a7f3d0;
+  cursor: default;
+}
+
+.season-pass-header {
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(192, 132, 252, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.76rem;
+}
+.pass-xp-track {
+  height: 10px;
+  border-radius: 99px;
+  background: rgba(30, 41, 59, 0.95);
+  overflow: hidden;
+  border: 1px solid rgba(250, 204, 21, 0.35);
+}
+.pass-xp-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #22d3ee, #c084fc, #facc15);
+}
+
+.season-pass-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pass-tier-row {
+  display: grid;
+  grid-template-columns: 44px 1fr 1fr;
+  gap: 6px;
+  align-items: stretch;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: rgba(12, 19, 36, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+}
+.pass-tier-row.reached {
+  border-color: rgba(250, 204, 21, 0.48);
+}
+.pass-lv-badge {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: rgba(30, 41, 59, 0.9);
+  font-size: 0.72rem;
+  font-weight: 900;
+  color: var(--gold);
+}
+.pass-cell {
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 0.7rem;
+}
+.pass-cell.premium {
+  border-color: rgba(250, 204, 21, 0.42);
+  background: rgba(66, 32, 6, 0.28);
+}
+.pass-claim-btn {
+  padding: 4px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--cyan);
+  background: rgba(14, 116, 144, 0.45);
+  color: #e0f2fe;
+  font-size: 0.67rem;
+  font-weight: 900;
+  cursor: pointer;
+}
+.pass-claim-btn.premium {
+  border-color: var(--gold);
+  background: rgba(180, 83, 9, 0.55);
+  color: #fef08a;
+}
+.pass-claim-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.wardrobe-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 8px;
+}
+.wardrobe-card {
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: rgba(12, 19, 36, 0.94);
+  border: 1.5px solid rgba(148, 163, 184, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.wardrobe-card.equipped {
+  border-color: var(--gold);
+  box-shadow: 0 0 14px rgba(250, 204, 21, 0.28);
+}
+.wardrobe-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 0.78rem;
+  font-weight: 900;
+}
+.wardrobe-desc {
+  font-size: 0.7rem;
+  color: #cbd5e1;
+  line-height: 1.35;
+  flex: 1;
+}
+.wardrobe-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+.mini-act-btn {
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--cyan);
+  background: rgba(15, 23, 42, 0.92);
+  color: #e0f2fe;
+  font-size: 0.68rem;
+  font-weight: 900;
+  cursor: pointer;
+}
+.mini-act-btn.gold {
+  border-color: var(--gold);
+  color: #fef08a;
+  background: rgba(120, 53, 15, 0.52);
+}
+.mini-act-btn.rose {
+  border-color: var(--rose);
+  color: #fecdd3;
+  background: rgba(136, 19, 55, 0.45);
+}
+.mini-act-btn.active {
+  border-color: var(--emerald);
+  color: #a7f3d0;
+  background: rgba(6, 78, 59, 0.6);
+}
+
+/* Forge Action Row & Reforge Modal */
+.vault-forge-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+.reforge-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 12px;
+}
+.reforge-affix-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.reforge-affix-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.9);
+  color: #f8fafc;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+.reforge-affix-btn.locked {
+  border-color: var(--gold);
+  background: rgba(120, 53, 15, 0.42);
+  color: #fef08a;
+}
+
+/* Codex Grid */
+.codex-mastery-banner {
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: rgba(6, 78, 59, 0.35);
+  border: 1px solid var(--emerald);
+  color: #a7f3d0;
+  font-size: 0.76rem;
+  font-weight: 800;
+}
+.codex-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 7px;
+}
+.codex-card {
+  padding: 8px 9px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  font-size: 0.72rem;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  opacity: 0.72;
+}
+.codex-card.unlocked {
+  opacity: 1;
+  border-color: var(--gold);
+  background: rgba(30, 27, 75, 0.72);
+}
+
+/* Leaderboard Switcher */
+.lb-mode-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.lb-mode-btn {
+  padding: 8px 6px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(15, 23, 42, 0.88);
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  font-weight: 900;
+  cursor: pointer;
+}
+.lb-mode-btn.active {
+  border-color: var(--gold);
+  background: rgba(250, 204, 21, 0.16);
+  color: #fef08a;
+}
+
+/* Event Choice Modal & Settlement Retention Motivator */
+.event-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+.event-choice-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1.5px solid rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.94);
+  color: #f8fafc;
+  cursor: pointer;
+}
+.event-choice-btn.tone-danger { border-color: var(--rose); background: rgba(76, 5, 25, 0.72); }
+.event-choice-btn.tone-gold { border-color: var(--gold); background: rgba(66, 32, 6, 0.65); }
+.event-choice-btn.tone-cyan { border-color: var(--cyan); background: rgba(8, 51, 68, 0.72); }
+.event-choice-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+.ev-ch-title { font-size: 0.82rem; font-weight: 900; display: block; }
+.ev-ch-sub { font-size: 0.7rem; color: #cbd5e1; display: block; margin-top: 2px; }
+.ev-ch-badge {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  font-size: 0.72rem;
+  font-weight: 900;
+  white-space: nowrap;
+  color: #fef08a;
+}
+
+.go-retention-banner {
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, rgba(120, 53, 15, 0.55), rgba(88, 28, 135, 0.55));
+  border: 1px solid var(--gold);
+  color: #fef08a;
+  font-size: 0.76rem;
+  font-weight: 800;
+  line-height: 1.45;
+  margin-bottom: 8px;
 }

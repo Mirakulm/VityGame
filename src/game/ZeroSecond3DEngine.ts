@@ -4,6 +4,9 @@ import {
   type AvatarId,
   type AvatarSpec,
   type BossArchetypeId,
+  type DailyChallengeSpec,
+  type DungeonEventKind,
+  type DungeonEventPrompt,
   type EnemyKind,
   type GearItem,
   type GearSlot,
@@ -11,14 +14,22 @@ import {
   type PlayerProfile,
   type PlayerVault,
   type RunSummary,
+  type SkinId,
+  type SlashVfxId,
+  type SuperEvolutionId,
+  type SuperEvolutionSpec,
   type TechChipSpec,
   type WeaponId,
   ARMORS,
   BOSS_SPECS,
   PETS,
+  SUPER_EVOLUTIONS,
   TECH_CHIPS,
   WEAPONS,
+  findNewlyAwakenedEvolution,
   getAvatarById,
+  getEvolutionById,
+  getSlashVfxById,
   rollGearLoot,
 } from '../data/gameData';
 import { soundEngine } from '../audio/soundEngine';
@@ -40,6 +51,7 @@ import {
   createBlackHoleMesh,
   createBreakableCrateMesh,
   createEnemyVoxelRig,
+  createEventShrineMesh,
   createGroundScarMesh,
   createHeroAfterimageMesh,
   createHeroVoxelRig,
@@ -59,6 +71,15 @@ import {
   getAnimeSlashTexture,
   getHazardWarningTexture,
 } from './VoxelFactory';
+
+export interface RunOptions {
+  dailySpec?: DailyChallengeSpec | null;
+  skinId?: SkinId;
+  vfxId?: SlashVfxId;
+  vipPrivilege?: boolean;
+  codexDmgBonusPct?: number;
+  codexLuckBonusPct?: number;
+}
 
 export interface CutInEvent {
   avatarId: AvatarId;
@@ -84,6 +105,7 @@ export interface MinimapData {
   }[];
   bridges: { cx: number; cz: number; w: number; d: number; locked: boolean }[];
   nodes: { x: number; z: number }[];
+  events: { x: number; z: number; kind: DungeonEventKind }[];
   chests: { x: number; z: number; tier: 'silver' | 'gold' | 'legendary' }[];
   npcPos: { x: number; z: number } | null;
   bossPos: { x: number; z: number } | null;
@@ -95,6 +117,7 @@ export interface ActiveSkillBadge {
   icon: string;
   name: string;
   level: number;
+  isEvolution?: boolean;
 }
 
 export interface EquipmentSnapshot {
@@ -103,6 +126,7 @@ export interface EquipmentSnapshot {
   pet: GearItem | null;
   npcRescued: boolean;
   frozenCount: number;
+  cryoCap: number;
   avatarName: string;
   classMechanicName: string;
   classMechanicDesc: string;
@@ -159,6 +183,11 @@ export interface HudSnapshot {
   activeSkills: ActiveSkillBadge[];
   npcRescued: boolean;
   frozenCount: number;
+  cryoCap: number;
+  freeRerollsLeft: number;
+  isDailyMode: boolean;
+  dailyLabel: string | null;
+  activeTrialText: string | null;
   bossName: string | null;
   bossHpRatio: number;
   bossBreakRatio: number;
@@ -171,14 +200,19 @@ export interface HudSnapshot {
 export interface EngineCallbacks {
   onHudUpdate: (hud: HudSnapshot) => void;
   onCutIn: (event: CutInEvent) => void;
-  onLevelUpChoices: (choices: TechChipSpec[], rerollCost: number, currentGold: number) => void;
+  onLevelUpChoices: (choices: TechChipSpec[], rerollCost: number, currentGold: number, freeRerollsLeft: number) => void;
   onGearLootPrompt: (
     dropped: GearItem,
     current: GearItem | null,
     salvageGold: number,
     npcRescued: boolean,
-    frozenCount: number
+    frozenCount: number,
+    cryoCap: number
   ) => void;
+  onEventPrompt: (prompt: DungeonEventPrompt) => void;
+  onEvolutionAwakened: (evo: SuperEvolutionSpec) => void;
+  onBossDefeated: (bossId: BossArchetypeId) => void;
+  onMiracleRevivePrompt: (bossHpRemainingPct: number | null, vipFree: boolean) => void;
   onNpcRescued: () => void;
   onGearFrozen: (item: GearItem) => void;
   onRunOver: (summary: RunSummary) => void;
@@ -575,6 +609,49 @@ export class ZeroSecond3DEngine {
   private pendingLootItem: GearItem | null = null;
   private pendingLootGround: GroundLoot3D | null = null;
 
+  // v8.0 Retention, Evolution, Events, Daily Seed, Skin/VFX & VIP state
+  private dailySpec: DailyChallengeSpec | null = null;
+  private activeSkinId: SkinId = 'default';
+  private activeVfxColor: number | null = null;
+  private vipPrivilege = false;
+  private cryoCap = 12;
+  private freeRerollsLeft = 0;
+  private codexDmgBonusPct = 0;
+  private codexLuckBonusPct = 0;
+  private awakenedEvolutions = new Set<SuperEvolutionId>();
+  private defeatedBosses = new Set<BossArchetypeId>();
+  private miracleReviveUsed = false;
+  private evoPulseTimer = 1.9;
+  private bonusGuardFromMarket = 0;
+  private eventShrines: {
+    id: string;
+    kind: DungeonEventKind;
+    roomId: string;
+    zoneLevel: number;
+    x: number;
+    z: number;
+    mesh: THREE.Group;
+    labelEl: HTMLDivElement;
+    used: boolean;
+  }[] = [];
+  private pendingEventShrine: {
+    id: string;
+    kind: DungeonEventKind;
+    roomId: string;
+    zoneLevel: number;
+    x: number;
+    z: number;
+    mesh: THREE.Group;
+    labelEl: HTMLDivElement;
+    used: boolean;
+  } | null = null;
+  private activeTrial: {
+    remainingSec: number;
+    killsNeeded: number;
+    killsDone: number;
+    zoneLevel: number;
+  } | null = null;
+
   // World entities
   private enemies: EnemyEntity[] = [];
   private securityNodes: SecurityNode3D[] = [];
@@ -769,6 +846,10 @@ export class ZeroSecond3DEngine {
   // ==================== IN-RUN EQUIPMENT INSPECTION & DIRECT FREEZE ====================
   public getEquipmentSnapshot(): EquipmentSnapshot {
     const activeSynergies: string[] = [];
+    this.awakenedEvolutions.forEach((evoId) => {
+      const evo = getEvolutionById(evoId);
+      if (evo) activeSynergies.push(`★ 超武覺醒：${evo.icon} ${evo.name}（${evo.description}）`);
+    });
     if ((this.chipCounts.cryo_nova || 0) > 0) activeSynergies.push('❄️ 碎冰爆擊（冰緩目標受暴擊／技能觸發 1.65× 爆破）');
     if ((this.chipCounts.black_hole || 0) > 0 && (this.chipCounts.orbital_lightning || 0) > 0) {
       activeSynergies.push('⚡ 磁暴黑洞（黑洞吸怪同步引動紫金天雷連鎖）');
@@ -786,6 +867,7 @@ export class ZeroSecond3DEngine {
       pet: this.equippedPet,
       npcRescued: this.npcRescued,
       frozenCount: this.frozenCount,
+      cryoCap: this.cryoCap,
       avatarName: this.avatar.name,
       classMechanicName: this.avatar.classMechanicName,
       classMechanicDesc: this.avatar.classMechanicDesc,
@@ -810,8 +892,8 @@ export class ZeroSecond3DEngine {
     if (!this.npcRescued) {
       return { ok: false, message: '請先解救地城中的「冷凍師・諾娃」解鎖冷凍存倉！' };
     }
-    if (this.frozenCount >= 12) {
-      return { ok: false, message: '基地冷凍倉庫已滿（12/12）！' };
+    if (this.frozenCount >= this.cryoCap) {
+      return { ok: false, message: `基地冷凍倉庫已滿（${this.cryoCap}/${this.cryoCap}）！` };
     }
     this.frozenCount += 1;
     this.callbacks.onGearFrozen({ ...item });
@@ -821,7 +903,12 @@ export class ZeroSecond3DEngine {
   }
 
   // ==================== START RUN & PROCEDURAL FLOOR GENERATION ====================
-  public startNewRun(avatarId: AvatarId, profile: PlayerProfile | null, vault: PlayerVault): void {
+  public startNewRun(
+    avatarId: AvatarId,
+    profile: PlayerProfile | null,
+    vault: PlayerVault,
+    opts: RunOptions = {}
+  ): void {
     this.avatar = getAvatarById(avatarId);
     this.metaLevels = {
       maxTimeLevel: profile?.maxTimeLevel || 0,
@@ -829,6 +916,23 @@ export class ZeroSecond3DEngine {
       stopGaugeLevel: profile?.stopGaugeLevel || 0,
       goldBoostLevel: profile?.goldBoostLevel || 0,
     };
+
+    // Apply v8.0 RunOptions (Daily Challenge Seed, 3D Skin, Slash VFX, VIP Privilege, Codex Mastery)
+    this.dailySpec = opts.dailySpec || null;
+    this.activeSkinId = opts.skinId || 'default';
+    const vfxSpec = getSlashVfxById(opts.vfxId || 'default');
+    this.activeVfxColor = vfxSpec.colorNum;
+    this.vipPrivilege = Boolean(opts.vipPrivilege);
+    this.cryoCap = this.vipPrivilege ? 36 : 12;
+    this.freeRerollsLeft = this.vipPrivilege ? 2 : 0;
+    this.codexDmgBonusPct = opts.codexDmgBonusPct || 0;
+    this.codexLuckBonusPct = opts.codexLuckBonusPct || 0;
+    this.awakenedEvolutions = new Set();
+    this.defeatedBosses = new Set();
+    this.miracleReviveUsed = false;
+    this.evoPulseTimer = 1.9;
+    this.bonusGuardFromMarket = 0;
+    this.activeTrial = null;
 
     this.npcRescued = vault.npcRescued;
     this.npcRescuedThisRun = false;
@@ -865,7 +969,8 @@ export class ZeroSecond3DEngine {
     this.heroAnim = 'none';
     this.heroAnimTimer = 0;
 
-    this.maxTime = 32.0 + this.metaLevels.maxTimeLevel * 2.0;
+    const dailyAdjust = this.dailySpec ? this.dailySpec.startTimeAdjust : 0;
+    this.maxTime = Math.max(22.0, 32.0 + this.metaLevels.maxTimeLevel * 2.0 + dailyAdjust);
     this.timeRemaining = this.maxTime;
     this.timeStopActive = false;
     this.timeStopGauge = 100;
@@ -895,10 +1000,11 @@ export class ZeroSecond3DEngine {
       this.equippedWeapon.itemId as WeaponId,
       this.equippedPet ? (this.equippedPet.itemId as PetId) : null,
       this.equippedArmor ? (this.equippedArmor.itemId as ArmorId) : null,
-      this.equippedArmor ? this.equippedArmor.rarityColorNum : 0x38bdf8
+      this.equippedArmor ? this.equippedArmor.rarityColorNum : 0x38bdf8,
+      this.activeSkinId
     );
     this.scene.add(this.heroRig.root);
-    this.heroLight.color.setHex(this.avatar.accentColor);
+    this.heroLight.color.setHex(this.activeVfxColor ?? this.avatar.accentColor);
 
     this.isPlaying = true;
     this.isPaused = false;
@@ -909,10 +1015,17 @@ export class ZeroSecond3DEngine {
     soundEngine.setBossMusic(false);
 
     this.loadProceduralFloor(0);
-    this.showBanner(
-      `🎲 隨機迷宮「${this.dungeonPlan.biome.name}」生成！先破壞 2 座防禦節點解鎖【${this.dungeonPlan.bossSpec.name}】`,
-      3.0
-    );
+    if (this.dailySpec) {
+      this.showBanner(
+        `📅 每日同種子挑戰【${this.dailySpec.mutatorIcon} ${this.dailySpec.mutatorName}】！破壞 2 節點挑戰【${this.dungeonPlan.bossSpec.name}】`,
+        3.6
+      );
+    } else {
+      this.showBanner(
+        `🎲 隨機迷宮「${this.dungeonPlan.biome.name}」生成！探索事件祭壇並破壞 2 座防禦節點解鎖【${this.dungeonPlan.bossSpec.name}】`,
+        3.2
+      );
+    }
     this.emitHud();
   }
 
@@ -930,10 +1043,14 @@ export class ZeroSecond3DEngine {
     this.timeStopActive = false;
     this.unfreezeCharge = 0;
     this.bossUnlocked = false;
+    this.activeTrial = null;
     soundEngine.setTimeStopAudio(false);
 
-    // Generate brand-new randomized dungeon topology, biome, enemy mix & rotating Boss!
-    this.dungeonPlan = generateProceduralDungeon(depth);
+    // Generate brand-new randomized dungeon topology (or deterministic Daily Global Seed!)
+    const seedOverride = this.dailySpec
+      ? ((this.dailySpec.seed ^ ((depth + 1) * 0x9e3779b1)) >>> 0)
+      : undefined;
+    this.dungeonPlan = generateProceduralDungeon(depth, seedOverride);
     this.currentRoom = this.dungeonPlan.startRoom;
 
     if (this.worldGroup) {
@@ -959,7 +1076,7 @@ export class ZeroSecond3DEngine {
     }
     this.updateCamera(0.016, true);
 
-    // Populate procedural rooms: enemies, security nodes, chests, crates, NPC Nova
+    // Populate procedural rooms: enemies, security nodes, chests, crates, event shrines, NPC Nova
     this.nodesTotal = 0;
     for (const room of this.dungeonPlan.rooms) {
       for (const sp of room.spawns) {
@@ -994,6 +1111,27 @@ export class ZeroSecond3DEngine {
       if (room.nodePos) {
         this.spawnSecurityNode(room.id, room.nodePos.x, room.nodePos.z, room.zoneLevel);
         this.nodesTotal += 1;
+      }
+      if (room.eventShrine) {
+        const ev = room.eventShrine;
+        const mesh = createEventShrineMesh(ev.kind);
+        mesh.position.set(ev.x, 0, ev.z);
+        this.scene.add(mesh);
+        const labelEl = document.createElement('div');
+        labelEl.className = `world-event-tag ev-${ev.kind}`;
+        labelEl.textContent = ev.label;
+        this.overlayLayer.appendChild(labelEl);
+        this.eventShrines.push({
+          id: ev.id,
+          kind: ev.kind,
+          roomId: room.id,
+          zoneLevel: room.zoneLevel,
+          x: ev.x,
+          z: ev.z,
+          mesh,
+          labelEl,
+          used: false,
+        });
       }
     }
 
@@ -2636,8 +2774,8 @@ export class ZeroSecond3DEngine {
       this.showBanner('請先在地城內解救「冷凍師・諾娃」解鎖冷凍倉庫！', 2.0);
       return;
     }
-    if (this.frozenCount >= 12) {
-      this.showBanner('基地冷凍倉庫已滿（12/12）！', 2.0);
+    if (this.frozenCount >= this.cryoCap) {
+      this.showBanner(`基地冷凍倉庫已滿（${this.cryoCap}/${this.cryoCap}）！`, 2.0);
       return;
     }
     const item = this.pendingLootItem;
@@ -2676,6 +2814,7 @@ export class ZeroSecond3DEngine {
     if (item.slot === 'weapon') {
       this.equippedWeapon = item;
       if (this.heroRig) attachWeaponToHeroRig(this.heroRig, item.itemId as WeaponId);
+      this.checkSuperEvolutions();
     } else if (item.slot === 'armor') {
       this.equippedArmor = item;
       this.recomputeMaxGuard(true);
@@ -2692,13 +2831,14 @@ export class ZeroSecond3DEngine {
   private recomputeMaxGuard(refill: boolean): void {
     const armorGuard = this.equippedArmor ? this.equippedArmor.baseValue : 0;
     const aegisGuard = this.chipCounts.aegis_orbit || 0;
-    this.maxGuard = Math.min(8, this.avatar.baseGuard + armorGuard + aegisGuard);
+    this.maxGuard = Math.min(8, this.avatar.baseGuard + armorGuard + aegisGuard + this.bonusGuardFromMarket);
     if (refill) this.guard = this.maxGuard;
     else this.guard = Math.min(this.maxGuard, this.guard);
   }
 
   private getSalvageValue(item: GearItem): number {
-    return item.rarity === 'legendary' ? 80 : item.rarity === 'epic' ? 50 : item.rarity === 'rare' ? 30 : 18;
+    if (item.rarity === 'mythic') return 145;
+    return item.rarity === 'legendary' ? 85 : item.rarity === 'epic' ? 50 : item.rarity === 'rare' ? 30 : 18;
   }
 
   public applyChipChoice(chipId: string): void {
@@ -2710,15 +2850,183 @@ export class ZeroSecond3DEngine {
     soundEngine.play('pickup');
     const spec = TECH_CHIPS.find((c) => c.id === chipId);
     const lv = this.chipCounts[chipId];
-    if (chipId === 'phantom_swords' && lv === 4) {
-      this.showBanner('🔥 萬劍覺醒！LV.4 幻影飛劍進化為金紅追蹤貫穿劍雨！', 2.4);
-    } else {
-      this.showBanner(`⚡ 習得技能：${spec ? `${spec.icon} ${spec.name} LV.${lv}` : chipId}`, 1.5);
+    const awakened = this.checkSuperEvolutions();
+    if (!awakened) {
+      if (chipId === 'phantom_swords' && lv === 4) {
+        this.showBanner('🔥 萬劍覺醒！LV.4 幻影飛劍進化為金紅追蹤貫穿劍雨！', 2.4);
+      } else {
+        this.showBanner(`⚡ 習得技能：${spec ? `${spec.icon} ${spec.name} LV.${lv}` : chipId}`, 1.5);
+      }
     }
     this.emitHud();
   }
 
+  private checkSuperEvolutions(): boolean {
+    const evo = findNewlyAwakenedEvolution(
+      this.avatar.id,
+      this.equippedWeapon.itemId as WeaponId,
+      this.chipCounts,
+      this.awakenedEvolutions
+    );
+    if (!evo) return false;
+    this.awakenedEvolutions.add(evo.id);
+    if (evo.id === 'crimson_senbonzakura') {
+      this.chipCounts.phantom_swords = Math.max(this.chipCounts.phantom_swords || 3, 5);
+      this.rebuildOrbitModules();
+    }
+    soundEngine.play('revive');
+    this.spawnSkyBeam(this.px, this.pz, evo.accentNum, 2.2);
+    this.spawnRingFx(this.px, this.pz, evo.accentNum, 10.5, 0.55);
+    this.triggerShake(0.32, 0.42);
+    this.score += 650;
+    this.addTime(4.0);
+    this.spawnFloatingText(this.px, 3.0, this.pz, `★ 超武覺醒：${evo.name} (+4.0s)`, evo.accentHex, 'crit');
+    this.showBanner(`⚡ 超武覺醒！【${evo.icon} ${evo.name}】${evo.description}`, 3.4);
+    this.callbacks.onCutIn({
+      avatarId: this.avatar.id,
+      portraitUrl: this.avatar.portraitUrl,
+      accentHex: evo.accentHex,
+      skillLabel: `★ 超武覺醒・${evo.name}`,
+      quote: evo.description.slice(0, 36),
+    });
+    this.callbacks.onEvolutionAwakened(evo);
+    return true;
+  }
+
+  private updateEvolutionPowers(dt: number): void {
+    if (this.awakenedEvolutions.size === 0 || this.timeStopActive) return;
+    this.evoPulseTimer -= dt;
+    if (this.evoPulseTimer > 0) return;
+    this.evoPulseTimer = 1.85;
+
+    const baseDmg = this.getEffectiveWeaponDamage();
+    const nearby = this.enemies
+      .filter((e) => Math.hypot(e.x - this.px, e.z - this.pz) < 16)
+      .sort((a, b) => b.hp - a.hp);
+    if (nearby.length === 0) return;
+
+    if (this.awakenedEvolutions.has('crimson_senbonzakura')) {
+      const target = nearby[0];
+      const baseAng = Math.atan2(target.z - this.pz, target.x - this.px);
+      for (const offset of [-0.28, 0, 0.28]) {
+        this.spawnPlayerBulletAt(
+          this.px,
+          this.pz,
+          baseAng + offset,
+          Math.round(baseDmg * 1.45),
+          24,
+          0xfb7185,
+          true,
+          true,
+          true,
+          0,
+          true,
+          10,
+          '🌸 千本櫻!'
+        );
+      }
+      target.bleedStacks = Math.min(8, target.bleedStacks + 2);
+      target.bleedTimer = Math.max(target.bleedTimer, 4.5);
+      this.spawnAnimeSlashFx(this.px, this.pz, baseAng, 0xfb7185, 6.2);
+    }
+
+    if (this.awakenedEvolutions.has('golden_starfall')) {
+      const targets = nearby.slice(0, 3);
+      for (const t of targets) {
+        this.spawnSkyBeam(t.x, t.z, 0xfacc15, 1.45);
+        this.spawnRingFx(t.x, t.z, 0xfacc15, 3.8, 0.3);
+        this.damageEnemy(t, Math.round(baseDmg * 2.15), {
+          isCrit: true,
+          ignoreShield: true,
+          breakPower: 18,
+          label: '☄️ 黃金星隕!',
+        });
+        this.spawnPickup(t.x, t.z, 'gold', Math.round(14 * this.getGoldMultiplier()));
+      }
+      soundEngine.play('timeResume', 1.2);
+    }
+
+    if (this.awakenedEvolutions.has('chrono_singularity')) {
+      const t = nearby[0];
+      this.spawnRingFx(t.x, t.z, 0x22d3ee, 6.4, 0.42);
+      this.reflectBulletsIntoCounterBolts(t.x, t.z, 6.8, Math.round(baseDmg * 1.5));
+      for (const e of nearby) {
+        if (Math.hypot(e.x - t.x, e.z - t.z) <= 6.2) {
+          this.damageEnemy(e, Math.round(baseDmg * 1.4), {
+            ignoreShield: true,
+            breakPower: 16,
+            label: '🌌 奇點脈衝',
+          });
+        }
+      }
+      this.addTime(0.6);
+      this.spawnFloatingText(this.px, 2.7, this.pz, '🌌 奇點回時 +0.6s', '#22d3ee', 'time');
+    }
+
+    if (this.awakenedEvolutions.has('root_storm_overdrive')) {
+      for (let i = 0; i < 4; i += 1) {
+        const t = nearby[i % nearby.length];
+        const ang = Math.atan2(t.z - this.pz, t.x - this.px) + (i - 1.5) * 0.24;
+        this.spawnPlayerBulletAt(
+          this.px,
+          this.pz,
+          ang,
+          Math.round(baseDmg * 1.35),
+          21,
+          0x34d399,
+          false,
+          false,
+          true,
+          2.8,
+          true,
+          8,
+          '⚡ ROOT風暴'
+        );
+        this.applyTrojanStack(t, 2);
+      }
+    }
+
+    if (this.awakenedEvolutions.has('solar_cataclysm')) {
+      for (const t of nearby.slice(0, 3)) {
+        this.spawnSkyBeam(t.x, t.z, 0xf97316, 1.85);
+        this.spawnGroundScar(t.x, t.z, 0xf97316, 3.6);
+        for (const e of nearby) {
+          if (Math.hypot(e.x - t.x, e.z - t.z) <= 4.2) {
+            this.damageEnemy(e, Math.round(baseDmg * 2.05), {
+              isCrit: true,
+              ignoreShield: true,
+              breakPower: 28,
+              label: '☀️ 日輪天罰!',
+            });
+          }
+        }
+      }
+    }
+
+    if (this.awakenedEvolutions.has('absolute_zero_aegis')) {
+      this.spawnRingFx(this.px, this.pz, 0x38bdf8, 8.8, 0.44);
+      for (const e of nearby) {
+        if (Math.hypot(e.x - this.px, e.z - this.pz) <= 8.6) {
+          e.chillTimer = Math.max(e.chillTimer, 4.2);
+          this.damageEnemy(e, Math.round(baseDmg * 1.75), {
+            isCrit: true,
+            ignoreShield: true,
+            breakPower: 16,
+            label: '❄️ 絕對零度!',
+          });
+        }
+      }
+    }
+  }
+
   public rerollChipChoices(): void {
+    if (this.freeRerollsLeft > 0) {
+      this.freeRerollsLeft -= 1;
+      soundEngine.play('pickup');
+      this.openChipSelection();
+      this.emitHud();
+      return;
+    }
     const cost = this.getChipRerollCost();
     if (this.gold < cost) return;
     this.gold -= cost;
@@ -2729,13 +3037,230 @@ export class ZeroSecond3DEngine {
   }
 
   private getChipRerollCost(): number {
+    if (this.freeRerollsLeft > 0) return 0;
     return 25 + this.rerollCountThisLevel * 15;
   }
 
   private openChipSelection(): void {
     this.modalLock = true;
-    const choices = [...TECH_CHIPS].sort(() => Math.random() - 0.5).slice(0, 3);
-    this.callbacks.onLevelUpChoices(choices, this.getChipRerollCost(), this.gold);
+    const pool = [...TECH_CHIPS];
+    // Slightly favor chips that advance an unawakened Super Evolution matching current avatar/weapon!
+    const matchingEvo = SUPER_EVOLUTIONS.find(
+      (evo) =>
+        !this.awakenedEvolutions.has(evo.id) &&
+        (evo.matchingWeapons.includes(this.equippedWeapon.itemId as WeaponId) ||
+          evo.matchingAvatars.includes(this.avatar.id))
+    );
+    const shuffled = pool.sort(() => Math.random() - 0.5);
+    const choices = shuffled.slice(0, 3);
+    if (matchingEvo && Math.random() < 0.55 && !choices.some((c) => c.id === matchingEvo.requiredChipId)) {
+      const evoChip = TECH_CHIPS.find((c) => c.id === matchingEvo.requiredChipId);
+      if (evoChip) choices[0] = evoChip;
+    }
+    this.callbacks.onLevelUpChoices(choices, this.getChipRerollCost(), this.gold, this.freeRerollsLeft);
+  }
+
+  private openEventShrinePrompt(shrine: (typeof this.eventShrines)[number]): void {
+    this.pendingEventShrine = shrine;
+    this.modalLock = true;
+    if (shrine.kind === 'time_altar') {
+      this.callbacks.onEventPrompt({
+        eventId: shrine.id,
+        kind: 'time_altar',
+        kicker: 'HIGH RISK・HIGH REWARD・倒數已暫停',
+        title: '🩸 禁忌時間祭壇',
+        icon: '🩸',
+        description: '以剩餘秒數作為代價，換取瞬間改寫戰局的傳說神裝或超武技能等級！',
+        choices: [
+          {
+            id: 'altar_gear',
+            title: '獻祭 6.0 秒 → 祈求【傳說／神話神裝】',
+            subtitle: '必出傳說裝備（25% 機率直出神話紅裝！）',
+            badge: '-6.0s',
+            disabled: this.timeRemaining <= 7.0,
+            tone: 'danger',
+          },
+          {
+            id: 'altar_chips',
+            title: '獻祭 4.0 秒 → 隨機技能直接 +2 級',
+            subtitle: '優先強化可觸發超武覺醒的核心技能，加速流派成型！',
+            badge: '-4.0s',
+            disabled: this.timeRemaining <= 5.0,
+            tone: 'cyan',
+          },
+          {
+            id: 'leave',
+            title: '保留時間離開祭壇',
+            subtitle: '穩健推進不承擔風險',
+            badge: '安全',
+            tone: 'neutral',
+          },
+        ],
+      });
+    } else if (shrine.kind === 'black_market') {
+      this.callbacks.onEventPrompt({
+        eventId: shrine.id,
+        kind: 'black_market',
+        kicker: 'BLACK MARKET・目前持有 ◆ ' + this.gold,
+        title: '🕶️ 地下黑市軍火商',
+        icon: '🕶️',
+        description: '「特工，金幣帶不進墳墓——趁現在現場換成保命秒數與神裝吧！」',
+        choices: [
+          {
+            id: 'market_chrono',
+            title: '時空充能膠囊（+8.0 秒 ＋ 時停 100%）',
+            subtitle: '瞬間逆轉危急倒數並回滿時停核心！',
+            badge: '◆ 80',
+            disabled: this.gold < 80,
+            tone: 'cyan',
+          },
+          {
+            id: 'market_loot',
+            title: '黑市機密傳說箱（必出史詩～傳說）',
+            subtitle: '立刻開箱並可現場穿戴或冷凍存倉！',
+            badge: '◆ 110',
+            disabled: this.gold < 110,
+            tone: 'gold',
+          },
+          {
+            id: 'market_guard',
+            title: '奈米強化護盾核心（護盾上限 +1 並補滿）',
+            subtitle: '大幅提升容錯率，扛住 Boss 狂暴彈幕！',
+            badge: '◆ 60',
+            disabled: this.gold < 60,
+            tone: 'gold',
+          },
+          {
+            id: 'leave',
+            title: '謝謝，暫時不需要',
+            subtitle: '關閉黑市繼續探索',
+            badge: '離開',
+            tone: 'neutral',
+          },
+        ],
+      });
+    } else {
+      this.callbacks.onEventPrompt({
+        eventId: shrine.id,
+        kind: 'trial_monolith',
+        kicker: 'ZERO TRIAL・高壓賞金試煉',
+        title: '⚡ 零秒極限試煉碑',
+        icon: '⚡',
+        description: '啟動後立即召喚 4 名試煉菁英！14 秒內全部斬殺即可抱走海量秒數、金幣與神裝！',
+        choices: [
+          {
+            id: 'trial_start',
+            title: '啟動試煉！14 秒內斬殺 4 名試煉菁英',
+            subtitle: '成功獎勵：+10.0 秒、◆ 160 金幣、必出史詩／傳說裝備！',
+            badge: '高報酬',
+            tone: 'gold',
+          },
+          {
+            id: 'leave',
+            title: '先去打防禦節點，暫不啟動',
+            subtitle: '跳過試煉保留狀態',
+            badge: '略過',
+            tone: 'neutral',
+          },
+        ],
+      });
+    }
+  }
+
+  public resolveEventChoice(choiceId: string): void {
+    const shrine = this.pendingEventShrine;
+    this.pendingEventShrine = null;
+    this.modalLock = false;
+    if (!shrine) return;
+
+    shrine.used = true;
+    this.scene.remove(shrine.mesh);
+    this.disposeObject3D(shrine.mesh);
+    shrine.labelEl.remove();
+
+    if (choiceId === 'altar_gear' && this.timeRemaining > 7.0) {
+      this.timeRemaining = Math.max(1.0, this.timeRemaining - 6.0);
+      soundEngine.play('loot');
+      this.spawnRingFx(shrine.x, shrine.z, 0xfb7185, 6.2, 0.45);
+      const slot = (['weapon', 'armor', 'pet'] as GearSlot[])[Math.floor(Math.random() * 3)];
+      const minRar = Math.random() < 0.28 ? 'mythic' : 'legendary';
+      const rolled = rollGearLoot(slot, null, shrine.zoneLevel + 2, this.zeroDepth, this.getTotalLuck() + 0.3, minRar);
+      this.openGearPrompt(rolled, null);
+    } else if (choiceId === 'altar_chips' && this.timeRemaining > 5.0) {
+      this.timeRemaining = Math.max(1.0, this.timeRemaining - 4.0);
+      const matchingEvo = SUPER_EVOLUTIONS.find(
+        (evo) =>
+          !this.awakenedEvolutions.has(evo.id) &&
+          (evo.matchingWeapons.includes(this.equippedWeapon.itemId as WeaponId) ||
+            evo.matchingAvatars.includes(this.avatar.id))
+      );
+      const targetChipId = matchingEvo ? matchingEvo.requiredChipId : TECH_CHIPS[Math.floor(Math.random() * 10)].id;
+      this.collectedChips.push(targetChipId, targetChipId);
+      this.chipCounts[targetChipId] = (this.chipCounts[targetChipId] || 0) + 2;
+      if (targetChipId === 'aegis_orbit') this.recomputeMaxGuard(true);
+      if (targetChipId === 'phantom_swords' || targetChipId === 'aegis_orbit') this.rebuildOrbitModules();
+      soundEngine.play('levelUp');
+      this.spawnSkyBeam(this.px, this.pz, 0x22d3ee, 1.8);
+      const awakened = this.checkSuperEvolutions();
+      if (!awakened) {
+        const spec = TECH_CHIPS.find((c) => c.id === targetChipId);
+        this.showBanner(`🩸 祭壇賜福！${spec?.icon || '⚡'} ${spec?.name || targetChipId} 連升 2 級！`, 2.4);
+      }
+    } else if (choiceId === 'market_chrono' && this.gold >= 80) {
+      this.gold -= 80;
+      this.addTime(8.0);
+      this.timeStopGauge = 100;
+      soundEngine.play('revive');
+      this.spawnRingFx(this.px, this.pz, 0x22d3ee, 6.5, 0.42);
+      this.spawnFloatingText(this.px, 2.8, this.pz, '🕶️ 黑市充能 +8.0s & 時停滿載!', '#22d3ee', 'time');
+    } else if (choiceId === 'market_loot' && this.gold >= 110) {
+      this.gold -= 110;
+      soundEngine.play('loot');
+      const slot = (['weapon', 'armor', 'pet'] as GearSlot[])[Math.floor(Math.random() * 3)];
+      const minRar = Math.random() < 0.4 ? 'legendary' : 'epic';
+      const rolled = rollGearLoot(slot, null, shrine.zoneLevel + 1, this.zeroDepth, this.getTotalLuck() + 0.2, minRar);
+      this.openGearPrompt(rolled, null);
+    } else if (choiceId === 'market_guard' && this.gold >= 60) {
+      this.gold -= 60;
+      this.bonusGuardFromMarket += 1;
+      this.recomputeMaxGuard(true);
+      soundEngine.play('levelUp');
+      this.spawnRingFx(this.px, this.pz, 0x38bdf8, 5.5, 0.4);
+      this.spawnFloatingText(this.px, 2.8, this.pz, '🛡️ 護盾上限 +1 並補滿!', '#38bdf8', 'crit');
+    } else if (choiceId === 'trial_start') {
+      const trialKinds: EnemyKind[] = ['vanguard', 'assassin', 'crusher', 'prism'];
+      trialKinds.forEach((kind, idx) => {
+        const a = (idx / 4) * Math.PI * 2 + 0.4;
+        this.spawnEnemyInRoom(kind, shrine.roomId, shrine.zoneLevel + 1, shrine.x + Math.cos(a) * 4.2, shrine.z + Math.sin(a) * 4.2);
+      });
+      this.activeTrial = { remainingSec: 14.0, killsNeeded: 4, killsDone: 0, zoneLevel: shrine.zoneLevel };
+      soundEngine.play('boss');
+      this.spawnRingFx(shrine.x, shrine.z, 0x38bdf8, 8.2, 0.5);
+      this.showBanner('⚡ 零秒試煉啟動！14 秒內擊敗 4 敵人贏取巨額賞金與神裝！', 2.8);
+    }
+    this.emitHud();
+  }
+
+  public triggerMiracleRevive(): void {
+    if (!this.isPlaying || this.miracleReviveUsed) return;
+    this.miracleReviveUsed = true;
+    this.modalLock = false;
+    this.timeRemaining = Math.min(this.getTimeHardCap(), 15.0);
+    this.timeStopGauge = 100;
+    this.recomputeMaxGuard(true);
+    this.invulnTimer = 2.2;
+    this.clearEnemyBulletsInRadius(this.px, this.pz, 14.0);
+    soundEngine.play('revive');
+    this.spawnSkyBeam(this.px, this.pz, 0xfacc15, 2.6);
+    this.spawnRingFx(this.px, this.pz, 0xfacc15, 11.5, 0.55);
+    this.spawnFloatingText(this.px, 3.0, this.pz, '⚡ 零秒奇蹟續命 +15.0s!', '#facc15', 'time');
+    this.showBanner('⚡ 時空倒流奇蹟續命成功！全力反殺吧！', 2.4);
+    this.emitHud();
+  }
+
+  public declineMiracleRevive(): void {
+    this.modalLock = false;
+    this.finishRun('time_up');
   }
 
   private applyChronoLighting(frozen: boolean): void {
@@ -2816,11 +3341,13 @@ export class ZeroSecond3DEngine {
     // Core Time-Is-Health & Time Stop Gauge
     if (this.timeStopActive) {
       const armorStopEff = this.equippedArmor ? (ARMORS[this.equippedArmor.itemId as ArmorId]?.stopEffPct || 0) / 100 : 0;
+      const dailyStopMult = this.dailySpec ? this.dailySpec.stopDrainMult : 1.0;
       const eff =
         Math.pow(0.75, this.chipCounts.stop_duration || 0) *
         (1 - this.metaLevels.stopGaugeLevel * 0.045) *
-        (1 - armorStopEff);
-      this.timeStopGauge -= this.avatar.stopDrainPerSec * Math.max(0.28, eff) * dt;
+        (1 - armorStopEff) *
+        dailyStopMult;
+      this.timeStopGauge -= this.avatar.stopDrainPerSec * Math.max(0.22, eff) * dt;
       this.unfreezeCharge = Math.min(100, this.unfreezeCharge + dt * 16);
       if (this.timeStopGauge <= 0) {
         this.timeStopGauge = 0;
@@ -2835,9 +3362,21 @@ export class ZeroSecond3DEngine {
       this.timeRemaining -= dt;
       if (this.timeRemaining <= 0) {
         this.timeRemaining = 0;
-        this.finishRun('time_up');
+        this.handleTimeDepleted();
         return;
       }
+
+      // Tick active Zero Trial countdown
+      if (this.activeTrial) {
+        this.activeTrial.remainingSec -= dt;
+        if (this.activeTrial.remainingSec <= 0) {
+          this.activeTrial = null;
+          this.showBanner('⏱️ 試煉倒數結束！下次再挑戰極限斬殺！', 2.0);
+        }
+      }
+
+      // Tick awakened Super Weapon Evolutions
+      this.updateEvolutionPowers(dt);
     }
 
     // Movement & Dash
@@ -3099,6 +3638,14 @@ export class ZeroSecond3DEngine {
       }
     }
 
+    for (const ev of this.eventShrines) {
+      if (ev.used) continue;
+      if (Math.hypot(this.px - ev.x, this.pz - ev.z) <= 2.4) {
+        this.openEventShrinePrompt(ev);
+        return;
+      }
+    }
+
     for (const loot of this.groundLoots) {
       if (loot.prompted) continue;
       if (Math.hypot(this.px - loot.x, this.pz - loot.z) <= 1.85) {
@@ -3119,12 +3666,13 @@ export class ZeroSecond3DEngine {
     this.modalLock = true;
     const current =
       item.slot === 'weapon' ? this.equippedWeapon : item.slot === 'armor' ? this.equippedArmor : this.equippedPet;
-    this.callbacks.onGearLootPrompt(item, current, this.getSalvageValue(item), this.npcRescued, this.frozenCount);
+    this.callbacks.onGearLootPrompt(item, current, this.getSalvageValue(item), this.npcRescued, this.frozenCount, this.cryoCap);
   }
 
   // ==================== WEAPONS, CLASS ATTACK LOOPS & 3-HIT COMBO ====================
   private spawnAnimeSlashFx(x: number, z: number, angle: number, colorNum: number, size: number): void {
-    const tex = getAnimeSlashTexture(colorNum);
+    const finalColor = this.activeVfxColor ?? colorNum;
+    const tex = getAnimeSlashTexture(finalColor);
     const mesh = new THREE.Mesh(
       new THREE.PlaneGeometry(size, size),
       new THREE.MeshBasicMaterial({
@@ -4386,7 +4934,29 @@ export class ZeroSecond3DEngine {
       );
     }
 
+    if (this.activeTrial) {
+      this.activeTrial.killsDone += 1;
+      if (this.activeTrial.killsDone >= this.activeTrial.killsNeeded) {
+        const tz = this.activeTrial.zoneLevel;
+        this.activeTrial = null;
+        this.addTime(10.0);
+        const rewardGold = Math.round(160 * this.getGoldMultiplier());
+        this.gold += rewardGold;
+        this.score += 550;
+        soundEngine.play('revive');
+        this.spawnSkyBeam(this.px, this.pz, 0xfacc15, 2.0);
+        this.spawnFloatingText(this.px, 3.0, this.pz, `⚡ 試煉大成功！+10s +◆${rewardGold}`, '#facc15', 'crit');
+        this.showBanner('🏆 零秒極限試煉完成！獲得 +10 秒、巨額賞金與高階裝備！', 3.0);
+        const slot = (['weapon', 'armor', 'pet'] as GearSlot[])[Math.floor(Math.random() * 3)];
+        const rewardItem = rollGearLoot(slot, null, tz + 2, this.zeroDepth, this.getTotalLuck() + 0.25, 'epic');
+        this.spawnGroundGearLoot(this.px + 1.4, this.pz, rewardItem);
+      }
+    }
+
     if (wasBoss) {
+      const bossId = this.dungeonPlan.bossSpec.id;
+      this.defeatedBosses.add(bossId);
+      this.callbacks.onBossDefeated(bossId);
       const bonus = 16.0 * this.getTimeBonusMultiplier();
       this.addTime(bonus);
       this.spawnFloatingText(this.px, 2.9, this.pz, `BOSS 擊破 +${bonus.toFixed(1)}s`, '#34d399', 'time');
@@ -4468,7 +5038,8 @@ export class ZeroSecond3DEngine {
   }
 
   private gainXp(amount: number): void {
-    this.xp += amount;
+    const mult = this.dailySpec ? this.dailySpec.xpMult : 1.0;
+    this.xp += Math.round(amount * mult);
     if (this.xp >= this.xpNeeded) {
       this.xp -= this.xpNeeded;
       this.level += 1;
@@ -4477,6 +5048,18 @@ export class ZeroSecond3DEngine {
       soundEngine.play('levelUp');
       this.openChipSelection();
     }
+  }
+
+  private handleTimeDepleted(): void {
+    if (!this.miracleReviveUsed && this.kills >= 3) {
+      this.modalLock = true;
+      const boss = this.enemies.find((e) => e.kind === 'boss');
+      const bossPct = boss ? Math.max(1, Math.round((boss.hp / Math.max(1, boss.maxHp)) * 100)) : null;
+      this.callbacks.onMiracleRevivePrompt(bossPct, this.vipPrivilege);
+      this.emitHud();
+      return;
+    }
+    this.finishRun('time_up');
   }
 
   private damagePlayer(timeLossSec: number): void {
@@ -4502,7 +5085,10 @@ export class ZeroSecond3DEngine {
     this.spawnRingFx(this.px, this.pz, 0xf43f5e, 5.2, 0.34);
     this.spawnFloatingText(this.px, 2.6, this.pz, `-${actualLoss.toFixed(1)}s 扣時!`, '#fb7185', 'crit');
 
-    if (this.timeRemaining <= 0) this.finishRun('time_up');
+    if (this.timeRemaining <= 0) {
+      this.handleTimeDepleted();
+      return;
+    }
     this.emitHud();
   }
 
@@ -4571,6 +5157,13 @@ export class ZeroSecond3DEngine {
       if (c.opened) continue;
       const lid = c.mesh.getObjectByName('chestLid');
       if (lid) lid.position.y = 0.96 + Math.sin(t * 2.2) * 0.05;
+    }
+    for (const ev of this.eventShrines) {
+      if (ev.used) continue;
+      const core = ev.mesh.getObjectByName('eventCore');
+      const halo = ev.mesh.getObjectByName('eventHalo');
+      if (core) core.rotation.y += dt * 2.4;
+      if (halo) halo.rotation.z += dt * 2.1;
     }
     if (this.npcPod && !this.npcPod.rescued) {
       const g = this.npcPod.mesh.getObjectByName('npcGlass') as THREE.Mesh | undefined;
@@ -4712,6 +5305,17 @@ export class ZeroSecond3DEngine {
         c.labelEl.style.transform = `translate3d(${pos.sx}px, ${pos.sy}px, 0) translate(-50%, -50%)`;
       } else {
         c.labelEl.style.display = 'none';
+      }
+    }
+
+    for (const ev of this.eventShrines) {
+      if (ev.used) continue;
+      if (Math.hypot(ev.x - this.px, ev.z - this.pz) < 20) {
+        const pos = this.projectToScreen(ev.x, 3.2, ev.z);
+        ev.labelEl.style.display = pos.visible ? 'block' : 'none';
+        ev.labelEl.style.transform = `translate3d(${pos.sx}px, ${pos.sy}px, 0) translate(-50%, -50%)`;
+      } else {
+        ev.labelEl.style.display = 'none';
       }
     }
 
@@ -4875,14 +5479,21 @@ export class ZeroSecond3DEngine {
 
   private getTotalLuck(): number {
     const armorLuck = this.equippedArmor ? ARMORS[this.equippedArmor.itemId as ArmorId]?.luckBonus || 0 : 0;
-    return this.avatar.luckBonus + armorLuck + this.getTotalAffix('luckBonus') + this.metaLevels.goldBoostLevel * 0.04;
+    return (
+      this.avatar.luckBonus +
+      armorLuck +
+      this.getTotalAffix('luckBonus') +
+      this.metaLevels.goldBoostLevel * 0.04 +
+      this.codexLuckBonusPct / 100
+    );
   }
 
   private getEffectiveWeaponDamage(): number {
-    const metaMult = 1 + this.metaLevels.damageLevel * 0.12;
+    const metaMult = 1 + this.metaLevels.damageLevel * 0.12 + this.codexDmgBonusPct / 100;
     const affixDmg = 1 + this.getTotalAffix('damagePct');
     const levelMult = 1 + (this.level - 1) * 0.1;
-    return Math.round(this.equippedWeapon.baseValue * metaMult * affixDmg * levelMult);
+    const dailyMult = this.dailySpec ? this.dailySpec.damageMult : 1.0;
+    return Math.round(this.equippedWeapon.baseValue * metaMult * affixDmg * levelMult * dailyMult);
   }
 
   private getEffectiveAttackCooldownMs(): number {
@@ -4894,7 +5505,9 @@ export class ZeroSecond3DEngine {
 
   private getGoldMultiplier(): number {
     const petGold = this.equippedPet ? (PETS[this.equippedPet.itemId as PetId]?.goldBonusPct || 0) / 100 : 0;
-    return this.avatar.goldMult + petGold + this.metaLevels.goldBoostLevel * 0.15 + this.getTotalAffix('goldBonusPct');
+    const vipBonus = this.vipPrivilege ? 0.2 : 0;
+    const base = this.avatar.goldMult + petGold + this.metaLevels.goldBoostLevel * 0.15 + this.getTotalAffix('goldBonusPct') + vipBonus;
+    return base * (this.dailySpec ? this.dailySpec.goldMult : 1.0);
   }
 
   private getTimeBonusMultiplier(): number {
@@ -4940,6 +5553,13 @@ export class ZeroSecond3DEngine {
       }
       n.labelEl.remove();
       n.hpEl.remove();
+    }
+    for (const ev of this.eventShrines) {
+      if (!ev.used) {
+        this.scene.remove(ev.mesh);
+        this.disposeObject3D(ev.mesh);
+      }
+      ev.labelEl.remove();
     }
     for (const a of this.stasisAnchors) {
       this.scene.remove(a.mesh);
@@ -5014,6 +5634,8 @@ export class ZeroSecond3DEngine {
 
     this.enemies = [];
     this.securityNodes = [];
+    this.eventShrines = [];
+    this.pendingEventShrine = null;
     this.stasisAnchors = [];
     this.bossBarriers = [];
     this.enemyBullets = [];
@@ -5084,17 +5706,25 @@ export class ZeroSecond3DEngine {
     const nodesRemaining = this.securityNodes.filter((n) => !n.destroyed).length;
     const cg = this.getClassGaugeSnapshot();
 
-    const activeSkills: ActiveSkillBadge[] = Object.entries(this.chipCounts)
-      .map(([id, lv]) => {
-        const spec = TECH_CHIPS.find((c) => c.id === id);
-        return { id, icon: spec?.icon || '✦', name: spec?.name || id, level: lv };
-      })
-      .slice(0, 6);
+    const evoBadges: ActiveSkillBadge[] = [];
+    this.awakenedEvolutions.forEach((id) => {
+      const evo = getEvolutionById(id);
+      if (evo) evoBadges.push({ id: evo.id, icon: evo.icon, name: evo.name, level: 99, isEvolution: true });
+    });
+    const chipBadges: ActiveSkillBadge[] = Object.entries(this.chipCounts).map(([id, lv]) => {
+      const spec = TECH_CHIPS.find((c) => c.id === id);
+      return { id, icon: spec?.icon || '✦', name: spec?.name || id, level: lv };
+    });
+    const activeSkills = [...evoBadges, ...chipBadges].slice(0, 6);
 
     const bossTitleBase =
       this.zeroDepth > 0
         ? `Z${this.zeroDepth} BOSS・${this.dungeonPlan.bossSpec.name}`
         : `BOSS・${this.dungeonPlan.bossSpec.name}`;
+
+    const activeTrialText = this.activeTrial
+      ? `⚡ 試煉 ${this.activeTrial.killsDone}/${this.activeTrial.killsNeeded} (${this.activeTrial.remainingSec.toFixed(1)}s)`
+      : null;
 
     this.callbacks.onHudUpdate({
       timeRemaining: Math.max(0, this.timeRemaining),
@@ -5136,6 +5766,11 @@ export class ZeroSecond3DEngine {
       activeSkills,
       npcRescued: this.npcRescued,
       frozenCount: this.frozenCount,
+      cryoCap: this.cryoCap,
+      freeRerollsLeft: this.freeRerollsLeft,
+      isDailyMode: Boolean(this.dailySpec),
+      dailyLabel: this.dailySpec ? `${this.dailySpec.mutatorIcon} ${this.dailySpec.mutatorName}` : null,
+      activeTrialText,
       bossName: bossNearby
         ? bossNearby.brokenTimer > 0
           ? `💥 破防易傷中・${bossTitleBase}`
@@ -5170,6 +5805,7 @@ export class ZeroSecond3DEngine {
           locked: b.leadsToBoss && !this.bossUnlocked,
         })),
         nodes: this.securityNodes.filter((n) => !n.destroyed).map((n) => ({ x: n.x, z: n.z })),
+        events: this.eventShrines.filter((ev) => !ev.used).map((ev) => ({ x: ev.x, z: ev.z, kind: ev.kind })),
         chests: this.chests.filter((c) => !c.opened).map((c) => ({ x: c.x, z: c.z, tier: c.tier })),
         npcPos: this.npcPod && !this.npcPod.rescued ? { x: this.npcPod.x, z: this.npcPod.z } : null,
         bossPos: boss ? { x: boss.x, z: boss.z } : null,
@@ -5179,6 +5815,9 @@ export class ZeroSecond3DEngine {
   }
 
   private finishRun(reason: RunSummary['reason']): void {
+    const boss = this.enemies.find((e) => e.kind === 'boss' && e.hp > 0);
+    const bossHpRemainingPct = boss ? Math.max(1, Math.round((boss.hp / Math.max(1, boss.maxHp)) * 100)) : undefined;
+
     this.isPlaying = false;
     this.modalLock = false;
     this.timeStopActive = false;
@@ -5200,6 +5839,12 @@ export class ZeroSecond3DEngine {
       frozenCount: this.frozenCount,
       npcRescuedThisRun: this.npcRescuedThisRun,
       maxCombo: this.maxCombo,
+      isDaily: Boolean(this.dailySpec),
+      dailyDateKey: this.dailySpec?.dateKey,
+      evolutions: Array.from(this.awakenedEvolutions),
+      defeatedBosses: Array.from(this.defeatedBosses),
+      miracleReviveUsed: this.miracleReviveUsed,
+      bossHpRemainingPct,
       reason,
     };
     this.callbacks.onRunOver(summary);

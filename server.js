@@ -216,6 +216,184 @@ app.post('/api/ai/tactical-advice', async (req, res) => {
   }
 });
 
+// ==================== v8.0 CLOUD META SYNC & DAILY SEED LEADERBOARD ====================
+const ALLOWED_SKINS = new Set(['default', 'sweet_cyber', 'mecha_gold', 'crimson_oni', 'starlight_void', 'emerald_matrix']);
+const ALLOWED_VFX = new Set(['default', 'golden_dragon', 'galaxy_prism', 'sakura_storm', 'plasma_cyan']);
+const ALLOWED_EVOS = new Set([
+  'crimson_senbonzakura',
+  'golden_starfall',
+  'chrono_singularity',
+  'root_storm_overdrive',
+  'solar_cataclysm',
+  'absolute_zero_aegis',
+]);
+const ALLOWED_BOSSES = new Set(['arbiter', 'onikiri', 'titan', 'omega']);
+
+async function verifyBearerUser(req) {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) return null;
+  const idToken = authHeader.slice(7).trim();
+  if (!idToken || idToken.length > 8192) return null;
+  return adminAuth.verifyIdToken(idToken);
+}
+
+function sanitizeStringList(val, allowSet, maxLen) {
+  if (!Array.isArray(val)) return [];
+  const out = [];
+  for (const item of val) {
+    if (typeof item === 'string' && allowSet.has(item) && !out.includes(item)) {
+      out.push(item);
+      if (out.length >= maxLen) break;
+    }
+  }
+  return out;
+}
+
+function sanitizeTierList(val) {
+  if (!Array.isArray(val)) return [];
+  const out = [];
+  for (const item of val) {
+    const n = clampInt(item, 1, 10);
+    if (!out.includes(n)) out.push(n);
+  }
+  return out.slice(0, 10);
+}
+
+function sanitizeDateKey(val) {
+  if (typeof val !== 'string') return null;
+  const s = val.trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
+}
+
+app.get('/api/meta/state', async (req, res) => {
+  try {
+    const decoded = await verifyBearerUser(req);
+    if (!decoded) return res.status(401).json({ error: 'Authentication required' });
+    const snap = await adminDb.collection('playerMetaV8').doc(decoded.uid).get();
+    if (!snap.exists) return res.json({ exists: false, meta: null });
+    return res.json({ exists: true, meta: snap.data() });
+  } catch (err) {
+    const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+    if (code.startsWith('auth/')) return res.status(401).json({ error: 'Unauthorized session' });
+    console.error('Error loading v8 meta state:', err);
+    return res.status(500).json({ error: 'Unable to load meta state' });
+  }
+});
+
+app.post('/api/meta/state', async (req, res) => {
+  try {
+    const decoded = await verifyBearerUser(req);
+    if (!decoded) return res.status(401).json({ error: 'Authentication required' });
+    const b = req.body || {};
+    const unlockedSkins = sanitizeStringList(b.unlockedSkins, ALLOWED_SKINS, 12);
+    if (!unlockedSkins.includes('default')) unlockedSkins.unshift('default');
+    const unlockedVfx = sanitizeStringList(b.unlockedVfx, ALLOWED_VFX, 12);
+    if (!unlockedVfx.includes('default')) unlockedVfx.unshift('default');
+
+    const equippedSkin = ALLOWED_SKINS.has(b.equippedSkin) ? b.equippedSkin : 'default';
+    const trialSkin = b.trialSkin && ALLOWED_SKINS.has(b.trialSkin) ? b.trialSkin : null;
+    const equippedVfx = ALLOWED_VFX.has(b.equippedVfx) ? b.equippedVfx : 'default';
+
+    const payload = {
+      ownerId: decoded.uid,
+      crystals: clampInt(b.crystals, 0, 1000000),
+      trialTickets: clampInt(b.trialTickets, 0, 999),
+      vipPrivilege: Boolean(b.vipPrivilege),
+      seasonPremium: Boolean(b.seasonPremium),
+      seasonXp: clampInt(b.seasonXp, 0, 1000000),
+      claimedFreeTiers: sanitizeTierList(b.claimedFreeTiers),
+      claimedPremiumTiers: sanitizeTierList(b.claimedPremiumTiers),
+      unlockedSkins,
+      equippedSkin,
+      trialSkin,
+      unlockedVfx,
+      equippedVfx,
+      codexEvolutions: sanitizeStringList(b.codexEvolutions, ALLOWED_EVOS, 12),
+      codexBosses: sanitizeStringList(b.codexBosses, ALLOWED_BOSSES, 12),
+      dailyLastClearedKey: sanitizeDateKey(b.dailyLastClearedKey),
+      dailyBestDateKey: sanitizeDateKey(b.dailyBestDateKey),
+      dailyBestScore: clampInt(b.dailyBestScore, 0, 100000000),
+      dailySupplyDateKey: sanitizeDateKey(b.dailySupplyDateKey),
+      updatedAtMs: Date.now(),
+    };
+
+    await adminDb.collection('playerMetaV8').doc(decoded.uid).set(payload);
+    return res.json({ ok: true, meta: payload });
+  } catch (err) {
+    const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+    if (code.startsWith('auth/')) return res.status(401).json({ error: 'Unauthorized session' });
+    console.error('Error saving v8 meta state:', err);
+    return res.status(500).json({ error: 'Unable to save meta state' });
+  }
+});
+
+app.get('/api/daily/leaderboard', async (req, res) => {
+  try {
+    const dateKey = sanitizeDateKey(req.query.date);
+    if (!dateKey) return res.status(400).json({ error: 'Invalid date key' });
+    const snap = await adminDb.collection('dailyRuns').where('dateKey', '==', dateKey).limit(50).get();
+    const entries = snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          ownerId: String(data.ownerId || ''),
+          playerName: sanitizeString(data.playerName || '零秒特工', 40) || '零秒特工',
+          avatarId: ALLOWED_AVATARS.has(data.avatarId) ? data.avatarId : 'chrono',
+          score: clampInt(data.score, 0, 100000000),
+          zeroDepth: clampInt(data.zeroDepth, 0, 999),
+          kills: clampInt(data.kills, 0, 1000000),
+          dateKey,
+        };
+      })
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 20);
+    return res.json({ dateKey, entries });
+  } catch (err) {
+    console.error('Error fetching daily leaderboard:', err);
+    return res.status(500).json({ error: 'Unable to load daily leaderboard' });
+  }
+});
+
+app.post('/api/daily/leaderboard', async (req, res) => {
+  try {
+    const decoded = await verifyBearerUser(req);
+    if (!decoded) return res.status(401).json({ error: 'Authentication required' });
+    const b = req.body || {};
+    const dateKey = sanitizeDateKey(b.dateKey);
+    if (!dateKey) return res.status(400).json({ error: 'Invalid date key' });
+
+    const score = clampInt(b.score, 0, 100000000);
+    const zeroDepth = clampInt(b.zeroDepth, 0, 999);
+    const kills = clampInt(b.kills, 0, 1000000);
+    const avatarId = ALLOWED_AVATARS.has(b.avatarId) ? b.avatarId : 'chrono';
+    const playerName = sanitizeString(b.playerName || decoded.name || '零秒特工', 40) || '零秒特工';
+
+    const docId = `${dateKey}_${decoded.uid}`;
+    const ref = adminDb.collection('dailyRuns').doc(docId);
+    const prevSnap = await ref.get();
+    const prevScore = prevSnap.exists ? clampInt(prevSnap.data()?.score, 0, 100000000) : -1;
+
+    if (score >= prevScore) {
+      await ref.set({
+        ownerId: decoded.uid,
+        playerName,
+        avatarId,
+        score,
+        zeroDepth,
+        kills,
+        dateKey,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+    return res.json({ ok: true, improved: score >= prevScore, bestScore: Math.max(score, prevScore) });
+  } catch (err) {
+    const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+    if (code.startsWith('auth/')) return res.status(401).json({ error: 'Unauthorized session' });
+    console.error('Error submitting daily run:', err);
+    return res.status(500).json({ error: 'Unable to submit daily score' });
+  }
+});
+
 // Serve hashed static assets with immutable caching, but NEVER cache index.html
 const distDir = path.join(__dirname, 'dist');
 app.use(

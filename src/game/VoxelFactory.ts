@@ -4,9 +4,11 @@ import {
   type AvatarId,
   type BiomeSpec,
   type BossArchetypeId,
+  type DungeonEventKind,
   type EnemyKind,
   type LootRarity,
   type PetId,
+  type SkinId,
   type WeaponId,
   type ZoneId,
   AVATARS,
@@ -14,6 +16,7 @@ import {
   BOSS_SPECS,
   PETS,
   RARITY_META,
+  getSkinById,
 } from '../data/gameData';
 import type { ProceduralDungeonPlan } from './DungeonGenerator';
 
@@ -718,9 +721,11 @@ export function createHeroVoxelRig(
   weaponId: WeaponId,
   petId: PetId | null = null,
   armorId: ArmorId | null = null,
-  armorRarityNum = 0x38bdf8
+  armorRarityNum = 0x38bdf8,
+  skinId: SkinId = 'default'
 ): ArticulatedHeroRig {
   const av = AVATARS.find((a) => a.id === avatarId) || AVATARS[0];
+  const skin = getSkinById(skinId);
   const root = new THREE.Group();
   root.add(makeShadowDisc(0.86));
 
@@ -736,7 +741,8 @@ export function createHeroVoxelRig(
     gilded: { hair: 0xd97706, coat: 0x1e1b4b, inner: 0xfef9c3, pants: 0x0f172a, boot: 0xca8a04, cape: 0xfacc15 },
     hacker: { hair: 0x0f172a, coat: 0x064e3b, inner: 0x020617, pants: 0x0f172a, boot: 0x10b981, cape: 0x34d399 },
   };
-  const pal = palettes[avatarId];
+  const pal = skin.palette ? { ...skin.palette } : palettes[avatarId];
+  const effectiveAccent = skin.palette ? skin.palette.haloColor : av.accentColor;
 
   // Pelvis pivot
   const pelvis = new THREE.Group();
@@ -751,7 +757,7 @@ export function createHeroVoxelRig(
   jacket.position.y = 0.36;
   torso.add(jacket);
 
-  const collar = makeCyl(0.27, 0.25, 0.14, pal.inner, { emissive: av.accentColor, emissiveIntensity: 0.3 });
+  const collar = makeCyl(0.27, 0.25, 0.14, pal.inner, { emissive: effectiveAccent, emissiveIntensity: 0.35 });
   collar.position.y = 0.68;
   torso.add(collar);
 
@@ -761,7 +767,7 @@ export function createHeroVoxelRig(
 
   const neonBelt = new THREE.Mesh(
     new THREE.TorusGeometry(0.33, 0.045, 8, 20),
-    makeMat(av.accentColor, { emissive: av.accentColor, emissiveIntensity: 1.3 })
+    makeMat(effectiveAccent, { emissive: effectiveAccent, emissiveIntensity: 1.3 })
   );
   neonBelt.rotation.x = Math.PI / 2;
   neonBelt.position.y = 0.16;
@@ -774,8 +780,8 @@ export function createHeroVoxelRig(
   const capePivot = new THREE.Group();
   capePivot.position.set(0, 0.64, -0.24);
   const capeMain = makeCyl(0.18, 0.44, 0.78, pal.cape, {
-    emissive: av.accentColor,
-    emissiveIntensity: 0.38,
+    emissive: effectiveAccent,
+    emissiveIntensity: 0.42,
     openEnded: true,
   });
   capeMain.position.set(0, -0.38, -0.06);
@@ -813,7 +819,7 @@ export function createHeroVoxelRig(
 
   if (avatarId === 'sakura') {
     // High flowing Sakura Ponytail + glowing sakura hair ribbon!
-    const pony = makeCapsule(0.16, 0.68, 0xf472b6, { emissive: 0xec4899, emissiveIntensity: 0.35 });
+    const pony = makeCapsule(0.16, 0.68, pal.hair, { emissive: effectiveAccent, emissiveIntensity: 0.35 });
     pony.position.set(0, 0.52, -0.52);
     pony.rotation.x = 0.42;
     const ribbon = makeSphere(0.14, 0.14, 0.08, 0xfef08a, { emissive: 0xfacc15, emissiveIntensity: 1.2 });
@@ -821,36 +827,126 @@ export function createHeroVoxelRig(
     headPivot.add(pony, ribbon);
   } else if (avatarId === 'gilded') {
     // Stylish Cyber-Cowboy Wide-Brim Hat!
-    const brim = makeCyl(0.66, 0.68, 0.06, 0x1e1b4b, { metalness: 0.4 });
+    const brim = makeCyl(0.66, 0.68, 0.06, pal.coat, { metalness: 0.4 });
     brim.position.set(0, 0.78, 0.02);
     brim.rotation.x = -0.1;
-    const hatTop = makeCyl(0.32, 0.42, 0.34, 0x1e1b4b, { metalness: 0.35 });
+    const hatTop = makeCyl(0.32, 0.42, 0.34, pal.coat, { metalness: 0.35 });
     hatTop.position.set(0, 0.96, 0);
-    const band = makeCyl(0.43, 0.43, 0.08, 0xfacc15, { emissive: 0xfacc15, emissiveIntensity: 1.3 });
+    const band = makeCyl(0.43, 0.43, 0.08, effectiveAccent, { emissive: effectiveAccent, emissiveIntensity: 1.3 });
     band.position.set(0, 0.83, 0);
     headPivot.add(brim, hatTop, band);
   } else if (avatarId === 'hacker') {
     // Glowing Neon Cyber Headphones + Arc Band!
     const arc = new THREE.Mesh(
       new THREE.TorusGeometry(0.49, 0.055, 8, 22, Math.PI),
-      makeMat(0x0f172a, { emissive: 0x34d399, emissiveIntensity: 0.9 })
+      makeMat(0x0f172a, { emissive: effectiveAccent, emissiveIntensity: 0.9 })
     );
     arc.position.set(0, 0.46, 0);
     headPivot.add(arc);
     for (const side of [-1, 1]) {
-      const cup = makeCyl(0.16, 0.16, 0.12, 0x34d399, { emissive: 0x10b981, emissiveIntensity: 1.35 });
+      const cup = makeCyl(0.16, 0.16, 0.12, effectiveAccent, { emissive: effectiveAccent, emissiveIntensity: 1.35 });
       cup.rotation.z = Math.PI / 2;
       cup.position.set(side * 0.5, 0.42, 0.02);
       headPivot.add(cup);
     }
   } else {
-    // Chrono spiky cyan energy hair tuft + sleek headset!
+    // Chrono spiky energy hair tuft!
     for (let s = -1; s <= 1; s += 1) {
-      const spike = new THREE.Mesh(unitCone, makeMat(0x22d3ee, { emissive: 0x22d3ee, emissiveIntensity: 0.75 }));
+      const spike = new THREE.Mesh(unitCone, makeMat(effectiveAccent, { emissive: effectiveAccent, emissiveIntensity: 0.75 }));
       spike.scale.set(0.22, 0.36, 0.22);
       spike.position.set(s * 0.2, 0.88, 0.08);
       spike.rotation.z = -s * 0.32;
       headPivot.add(spike);
+    }
+  }
+
+  // v8.0 Sculpted 3D Cosmetic Ornaments for Equipped Hero Skin!
+  if (skin.palette && skin.palette.crownKind !== 'none') {
+    const ck = skin.palette.crownKind;
+    const hColor = skin.palette.haloColor;
+    if (ck === 'heart') {
+      // Sweet Cyber: glowing pink star halo + twin cute ribbon pearls
+      const halo = new THREE.Mesh(
+        new THREE.TorusGeometry(0.5, 0.045, 8, 24),
+        makeMat(0xfef08a, { emissive: hColor, emissiveIntensity: 1.5 })
+      );
+      halo.rotation.x = Math.PI / 2 - 0.22;
+      halo.position.set(0, 1.06, -0.06);
+      headPivot.add(halo);
+      for (const side of [-1, 1]) {
+        const bow = makeSphere(0.14, 0.12, 0.09, hColor, { emissive: hColor, emissiveIntensity: 1.1 });
+        bow.position.set(side * 0.28, 0.88, 0.16);
+        headPivot.add(bow);
+      }
+    } else if (ck === 'wings') {
+      // Golden Emperor Mecha: royal gold crown + radiant twin mecha wings
+      const crown = new THREE.Mesh(
+        new THREE.TorusGeometry(0.36, 0.055, 8, 16),
+        makeMat(0xfacc15, { emissive: 0xfde047, emissiveIntensity: 1.55, metalness: 0.85 })
+      );
+      crown.rotation.x = Math.PI / 2;
+      crown.position.set(0, 1.02, 0);
+      headPivot.add(crown);
+      for (const side of [-1, 1]) {
+        const wing1 = makeBox(0.85, 0.14, 0.08, 0xfacc15, { emissive: 0xfde047, emissiveIntensity: 1.45 });
+        wing1.position.set(side * 0.62, 0.64, -0.34);
+        wing1.rotation.z = side * 0.36;
+        wing1.rotation.y = -side * 0.24;
+        const wing2 = makeBox(0.62, 0.11, 0.07, 0xfef08a, { emissive: 0xfacc15, emissiveIntensity: 1.25 });
+        wing2.position.set(side * 0.54, 0.42, -0.34);
+        wing2.rotation.z = side * 0.14;
+        torso.add(wing1, wing2);
+      }
+    } else if (ck === 'oni_horns') {
+      // Crimson Oni Ronin: glowing crimson horns + fiery samurai back ring
+      for (const side of [-1, 1]) {
+        const horn = new THREE.Mesh(unitCone, makeMat(0xef4444, { emissive: 0xfb7185, emissiveIntensity: 1.5 }));
+        horn.scale.set(0.14, 0.44, 0.14);
+        horn.position.set(side * 0.26, 0.96, 0.18);
+        horn.rotation.z = -side * 0.35;
+        horn.rotation.x = 0.25;
+        headPivot.add(horn);
+      }
+      const backRing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.62, 0.05, 8, 24),
+        makeMat(0xef4444, { emissive: 0xf97316, emissiveIntensity: 1.5 })
+      );
+      backRing.position.set(0, 0.66, -0.38);
+      torso.add(backRing);
+    } else if (ck === 'star_crown') {
+      // Starlight Void: floating tilted starlight ring + 4 orbiting diamond stars
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(0.64, 0.04, 8, 28),
+        makeMat(0xc084fc, { emissive: 0xe879f9, emissiveIntensity: 1.5 })
+      );
+      ring.rotation.x = Math.PI / 2 - 0.18;
+      ring.position.set(0, 1.06, 0);
+      headPivot.add(ring);
+      for (let i = 0; i < 4; i += 1) {
+        const a = (i / 4) * Math.PI * 2;
+        const star = new THREE.Mesh(
+          new THREE.OctahedronGeometry(0.1, 0),
+          makeMat(0xfef08a, { emissive: 0xd8b4fe, emissiveIntensity: 1.6 })
+        );
+        star.position.set(Math.cos(a) * 0.64, 1.06, Math.sin(a) * 0.64);
+        headPivot.add(star);
+      }
+    } else if (ck === 'visor') {
+      // Emerald Matrix: sleek glowing cyber visor across forehead + neon shoulder blades
+      const visor = new THREE.Mesh(
+        new THREE.BoxGeometry(0.76, 0.16, 0.24),
+        new THREE.MeshStandardMaterial({
+          color: 0x34d399,
+          emissive: 0x34d399,
+          emissiveIntensity: 1.6,
+          roughness: 0.2,
+          metalness: 0.5,
+          transparent: true,
+          opacity: 0.82,
+        })
+      );
+      visor.position.set(0, 0.44, 0.4);
+      headPivot.add(visor);
     }
   }
 
@@ -861,7 +957,7 @@ export function createHeroVoxelRig(
     const shoulderCap = makeSphere(0.13, 0.13, 0.13, pal.coat);
     const sleeve = makeCapsule(0.095, 0.42, pal.coat);
     sleeve.position.y = -0.22;
-    const glove = makeSphere(0.1, 0.1, 0.1, av.accentColor, { emissive: av.accentColor, emissiveIntensity: 0.55 });
+    const glove = makeSphere(0.1, 0.1, 0.1, effectiveAccent, { emissive: effectiveAccent, emissiveIntensity: 0.55 });
     glove.position.y = -0.46;
     const mount = new THREE.Group();
     mount.position.set(0, -0.46, 0.1);
@@ -878,9 +974,9 @@ export function createHeroVoxelRig(
     hip.position.set(side * 0.19, 0.02, 0);
     const thigh = makeCapsule(0.105, 0.38, pal.pants);
     thigh.position.y = -0.24;
-    const boot = makeCyl(0.11, 0.14, 0.24, pal.boot, { emissive: av.accentColor, emissiveIntensity: 0.35 });
+    const boot = makeCyl(0.11, 0.14, 0.24, pal.boot, { emissive: effectiveAccent, emissiveIntensity: 0.35 });
     boot.position.set(0, -0.5, 0.04);
-    const sole = makeSphere(0.13, 0.06, 0.18, av.accentColor, { emissive: av.accentColor, emissiveIntensity: 0.8 });
+    const sole = makeSphere(0.13, 0.06, 0.18, effectiveAccent, { emissive: effectiveAccent, emissiveIntensity: 0.8 });
     sole.position.set(0, -0.61, 0.06);
     hip.add(thigh, boot, sole);
     pelvis.add(hip);
@@ -892,7 +988,7 @@ export function createHeroVoxelRig(
   // Hero Accent Ground Ring
   const heroRing = new THREE.Mesh(
     new THREE.RingGeometry(0.76, 0.94, 32),
-    new THREE.MeshBasicMaterial({ color: av.accentColor, side: THREE.DoubleSide, transparent: true, opacity: 0.88 })
+    new THREE.MeshBasicMaterial({ color: effectiveAccent, side: THREE.DoubleSide, transparent: true, opacity: 0.88 })
   );
   heroRing.rotation.x = -Math.PI / 2;
   heroRing.position.y = 0.04;
@@ -1704,6 +1800,80 @@ export function createNpcCryoPod(): THREE.Group {
   ring.rotation.x = -Math.PI / 2;
   ring.position.y = 0.06;
   g.add(pedestal, glass, npcBody, npcHead, cap, beacon, ring);
+  return g;
+}
+
+export function createEventShrineMesh(kind: DungeonEventKind): THREE.Group {
+  const g = new THREE.Group();
+  const color = kind === 'time_altar' ? 0xfb7185 : kind === 'black_market' ? 0xfacc15 : 0x38bdf8;
+  const trim = kind === 'time_altar' ? 0xfef08a : kind === 'black_market' ? 0xc084fc : 0xe0f2fe;
+
+  const base = makeCyl(1.18, 1.38, 0.34, 0x1e293b, { emissive: color, emissiveIntensity: 0.22 });
+  base.position.y = 0.17;
+  g.add(base);
+
+  if (kind === 'time_altar') {
+    // Crimson-Gold Floating Hourglass Altar
+    const pillar = makeCyl(0.42, 0.56, 1.05, 0x2a1218, { emissive: color, emissiveIntensity: 0.3 });
+    pillar.position.y = 0.82;
+    const core = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.55, 0),
+      makeMat(color, { emissive: color, emissiveIntensity: 1.55 })
+    );
+    core.position.y = 2.0;
+    core.name = 'eventCore';
+    const halo = new THREE.Mesh(
+      new THREE.TorusGeometry(0.82, 0.055, 8, 24),
+      makeMat(trim, { emissive: trim, emissiveIntensity: 1.4 })
+    );
+    halo.position.y = 2.0;
+    halo.rotation.x = Math.PI / 3;
+    halo.name = 'eventHalo';
+    g.add(pillar, core, halo);
+  } else if (kind === 'black_market') {
+    // Neon Gold-Violet Hologram Arms Dealer Counter
+    const counter = makeBox(1.85, 0.95, 1.05, 0x1e1b4b, { emissive: trim, emissiveIntensity: 0.35 });
+    counter.position.y = 0.78;
+    const crate = makeBox(0.68, 0.52, 0.52, 0xfacc15, { emissive: 0xfacc15, emissiveIntensity: 1.1 });
+    crate.position.set(0, 1.55, 0);
+    crate.name = 'eventCore';
+    const canopy = makeBox(2.05, 0.16, 1.25, 0x0f172a, { emissive: color, emissiveIntensity: 0.75 });
+    canopy.position.y = 2.38;
+    const halo = new THREE.Mesh(
+      new THREE.TorusGeometry(0.68, 0.05, 8, 20),
+      makeMat(color, { emissive: color, emissiveIntensity: 1.5 })
+    );
+    halo.rotation.x = Math.PI / 2;
+    halo.position.y = 1.95;
+    halo.name = 'eventHalo';
+    g.add(counter, crate, canopy, halo);
+  } else {
+    // Electric Cyan Trial Monolith Obelisk
+    const obelisk = makeBox(0.76, 2.35, 0.76, 0x0f172a, { emissive: color, emissiveIntensity: 0.55 });
+    obelisk.position.y = 1.48;
+    const core = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.58, 0),
+      makeMat(color, { emissive: color, emissiveIntensity: 1.65 })
+    );
+    core.position.y = 3.1;
+    core.name = 'eventCore';
+    const halo = new THREE.Mesh(
+      new THREE.TorusGeometry(0.95, 0.06, 8, 24),
+      makeMat(trim, { emissive: color, emissiveIntensity: 1.45 })
+    );
+    halo.rotation.x = Math.PI / 2;
+    halo.position.y = 2.4;
+    halo.name = 'eventHalo';
+    g.add(obelisk, core, halo);
+  }
+
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(1.42, 1.72, 28),
+    new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, transparent: true, opacity: 0.88 })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.06;
+  g.add(ring);
   return g;
 }
 

@@ -24,18 +24,24 @@ import {
 import firebaseConfig from '../firebase-applet-config.json';
 import {
   type AvatarId,
+  type DailyLeaderboardEntry,
   type GearItem,
   type GearSlot,
   type MetaUpgradeKey,
+  type PlayerMetaV8,
   type PlayerProfile,
   type PlayerVault,
   type RunRecord,
   type RunSummary,
   type TacticalLog,
   META_UPGRADES,
+  createDefaultMetaV8,
   createDefaultProfile,
   createDefaultVault,
+  getGearAscendCost,
   getUpgradeCost,
+  reforgeGearAffixes,
+  upgradeGearRarity,
 } from './data/gameData';
 
 const app = initializeApp(firebaseConfig);
@@ -45,6 +51,7 @@ export const auth = getAuth(app);
 const VALID_AVATARS: AvatarId[] = ['chrono', 'sakura', 'gilded', 'hacker'];
 const GUEST_VAULT_KEY = 'vitygame_v4_guest_vault';
 const GUEST_GOLD_KEY = 'vitygame_v4_guest_gold';
+const META_V8_KEY = 'vitygame_v8_meta_state';
 
 function sanitizeAvatarId(val: unknown): AvatarId {
   return VALID_AVATARS.includes(val as AvatarId) ? (val as AvatarId) : 'chrono';
@@ -183,8 +190,8 @@ export function loadGuestVault(): PlayerVault {
     return {
       ownerId: 'guest',
       npcRescued: Boolean(parsed.npcRescued),
-      frozenGear: Array.isArray(parsed.frozenGear) ? parsed.frozenGear.slice(0, 12) : [],
-      permanentGear: Array.isArray(parsed.permanentGear) ? parsed.permanentGear.slice(0, 12) : [],
+      frozenGear: Array.isArray(parsed.frozenGear) ? parsed.frozenGear.slice(0, 36) : [],
+      permanentGear: Array.isArray(parsed.permanentGear) ? parsed.permanentGear.slice(0, 24) : [],
       equippedWeaponId: typeof parsed.equippedWeaponId === 'string' ? parsed.equippedWeaponId : null,
       equippedArmorId: typeof parsed.equippedArmorId === 'string' ? parsed.equippedArmorId : null,
       equippedPetId: typeof parsed.equippedPetId === 'string' ? parsed.equippedPetId : null,
@@ -223,10 +230,20 @@ function safeParseGearList(jsonStr: unknown): GearItem[] {
   if (typeof jsonStr !== 'string') return [];
   try {
     const arr = JSON.parse(jsonStr);
-    return Array.isArray(arr) ? (arr as GearItem[]).slice(0, 12) : [];
+    return Array.isArray(arr) ? (arr as GearItem[]).slice(0, 36) : [];
   } catch {
     return [];
   }
+}
+
+function serializeGearSafe(items: GearItem[], maxCount: number): string {
+  const list = items.slice(0, maxCount);
+  while (list.length > 0) {
+    const json = JSON.stringify(list);
+    if (json.length <= 23800) return json;
+    list.pop();
+  }
+  return '[]';
 }
 
 // ==================== FIRESTORE SUBSCRIPTIONS ====================
@@ -313,10 +330,8 @@ export async function saveVaultState(vault: PlayerVault): Promise<void> {
     return;
   }
 
-  const trimmedFrozen = vault.frozenGear.slice(0, 12);
-  const trimmedPerm = vault.permanentGear.slice(0, 12);
-  const frozenGearJson = JSON.stringify(trimmedFrozen).slice(0, 23900);
-  const permanentGearJson = JSON.stringify(trimmedPerm).slice(0, 23900);
+  const frozenGearJson = serializeGearSafe(vault.frozenGear, 36);
+  const permanentGearJson = serializeGearSafe(vault.permanentGear, 24);
 
   const path = `playerVaults/${user.uid}`;
   const ref = doc(db, 'playerVaults', user.uid);
@@ -324,8 +339,8 @@ export async function saveVaultState(vault: PlayerVault): Promise<void> {
     await setDoc(ref, {
       ownerId: user.uid,
       npcRescued: Boolean(vault.npcRescued),
-      frozenGearJson: frozenGearJson.length >= 2 ? frozenGearJson : '[]',
-      permanentGearJson: permanentGearJson.length >= 2 ? permanentGearJson : '[]',
+      frozenGearJson,
+      permanentGearJson,
       equippedWeaponId: (vault.equippedWeaponId || '').slice(0, 64),
       equippedArmorId: (vault.equippedArmorId || '').slice(0, 64),
       equippedPetId: (vault.equippedPetId || '').slice(0, 64),
@@ -345,8 +360,8 @@ export async function permanentizeFrozenGear(
   if (idx === -1) return { ok: false, message: '冷凍倉內找不到此裝備。' };
 
   const item = vault.frozenGear[idx];
-  if (vault.permanentGear.length >= 12) {
-    return { ok: false, message: '永久裝備庫已滿（上限 12 件），請先分解舊裝備。' };
+  if (vault.permanentGear.length >= 24) {
+    return { ok: false, message: '永久裝備庫已滿（上限 24 件），請先分解舊裝備。' };
   }
   if (availableGold < item.permanentizeCost) {
     return {
@@ -359,7 +374,7 @@ export async function permanentizeFrozenGear(
   const nextVault: PlayerVault = {
     ...vault,
     frozenGear: vault.frozenGear.filter((g) => g.uid !== itemUid),
-    permanentGear: [permItem, ...vault.permanentGear].slice(0, 12),
+    permanentGear: [permItem, ...vault.permanentGear].slice(0, 24),
     equippedWeaponId: item.slot === 'weapon' ? permItem.uid : vault.equippedWeaponId,
     equippedArmorId: item.slot === 'armor' ? permItem.uid : vault.equippedArmorId,
     equippedPetId: item.slot === 'pet' ? permItem.uid : vault.equippedPetId,
@@ -728,4 +743,299 @@ export async function requestTacticalAdvice(summary: RunSummary): Promise<{
       source: data.source,
     },
   };
+}
+
+// ==================== v8.0 GOLD LEDGER, GEAR FORGE, META SYNC & DAILY LEADERBOARD ====================
+export async function adjustPlayerGold(
+  delta: number,
+  currentGuestGold: number
+): Promise<{ ok: boolean; newGold: number; message?: string }> {
+  const user = auth.currentUser;
+  const rounded = Math.round(delta);
+  if (!user) {
+    if (rounded < 0 && currentGuestGold < -rounded) {
+      return { ok: false, newGold: currentGuestGold, message: `金幣不足（需要 ◆ ${-rounded}）。` };
+    }
+    const next = Math.max(0, currentGuestGold + rounded);
+    saveGuestGold(next);
+    return { ok: true, newGold: next };
+  }
+
+  const profileRef = doc(db, 'playerProfiles', user.uid);
+  try {
+    const snap = await getDoc(profileRef);
+    const prev = snap.exists()
+      ? (snap.data() as PlayerProfile)
+      : createDefaultProfile(user.uid, user.displayName || '零秒特工');
+    const curGold = Math.max(0, Number(prev.totalGold) || 0);
+    if (rounded < 0 && curGold < -rounded) {
+      return { ok: false, newGold: curGold, message: `雲端堡壘金幣不足（需要 ◆ ${-rounded}）。` };
+    }
+    const nextGold = Math.min(100000000, Math.max(0, curGold + rounded));
+    await setDoc(profileRef, {
+      ownerId: user.uid,
+      displayName: (prev.displayName || user.displayName || '零秒特工').slice(0, 40),
+      selectedAvatar: sanitizeAvatarId(prev.selectedAvatar),
+      totalGold: nextGold,
+      bestScore: Math.max(0, Number(prev.bestScore) || 0),
+      bestWave: Math.max(1, Number(prev.bestWave) || 1),
+      bestZeroDepth: Math.max(0, Number(prev.bestZeroDepth) || 0),
+      totalRuns: Math.max(0, Number(prev.totalRuns) || 0),
+      maxTimeLevel: Math.min(10, Math.max(0, Number(prev.maxTimeLevel) || 0)),
+      damageLevel: Math.min(10, Math.max(0, Number(prev.damageLevel) || 0)),
+      stopGaugeLevel: Math.min(10, Math.max(0, Number(prev.stopGaugeLevel) || 0)),
+      goldBoostLevel: Math.min(10, Math.max(0, Number(prev.goldBoostLevel) || 0)),
+      updatedAt: serverTimestamp(),
+    });
+    return { ok: true, newGold: nextGold };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `playerProfiles/${user.uid}`);
+  }
+}
+
+export async function ascendPermanentGear(
+  vault: PlayerVault,
+  itemUid: string,
+  availableGold: number,
+  useThreeFusion: boolean
+): Promise<{ ok: boolean; message: string; updatedVault?: PlayerVault; newGuestGold?: number }> {
+  const target = vault.permanentGear.find((g) => g.uid === itemUid);
+  if (!target) return { ok: false, message: '找不到此永久裝備。' };
+  const upgraded = upgradeGearRarity(target);
+  if (!upgraded) return { ok: false, message: '此裝備已達最高【神話】階級！' };
+
+  let nextPerm = [...vault.permanentGear];
+  let newGuestGold: number | undefined;
+
+  if (useThreeFusion) {
+    const fodder = nextPerm.filter(
+      (g) => g.uid !== target.uid && g.slot === target.slot && g.rarity === target.rarity
+    );
+    if (fodder.length < 2) {
+      return { ok: false, message: '需要額外 2 件同部位且同稀有度的永久裝備才能三合一免費昇階！' };
+    }
+    const removeIds = new Set([fodder[0].uid, fodder[1].uid]);
+    nextPerm = nextPerm
+      .filter((g) => !removeIds.has(g.uid))
+      .map((g) => (g.uid === target.uid ? { ...upgraded, isPermanent: true } : g));
+  } else {
+    const cost = getGearAscendCost(target.rarity);
+    if (availableGold < cost) {
+      return { ok: false, message: `金幣不足（淬煉昇階需要 ◆ ${cost}，目前 ◆ ${availableGold}）。` };
+    }
+    const goldRes = await adjustPlayerGold(-cost, availableGold);
+    if (!goldRes.ok) return { ok: false, message: goldRes.message || '金幣扣除失敗。' };
+    if (!auth.currentUser) newGuestGold = goldRes.newGold;
+    nextPerm = nextPerm.map((g) => (g.uid === target.uid ? { ...upgraded, isPermanent: true } : g));
+  }
+
+  const nextVault: PlayerVault = {
+    ...vault,
+    permanentGear: nextPerm,
+    equippedWeaponId: nextPerm.some((g) => g.uid === vault.equippedWeaponId) ? vault.equippedWeaponId : null,
+    equippedArmorId: nextPerm.some((g) => g.uid === vault.equippedArmorId) ? vault.equippedArmorId : null,
+    equippedPetId: nextPerm.some((g) => g.uid === vault.equippedPetId) ? vault.equippedPetId : null,
+  };
+  await saveVaultState(nextVault);
+  return {
+    ok: true,
+    message: `🔥 昇階成功！【${upgraded.name}】戰力飆升至 ${upgraded.powerRating}！`,
+    updatedVault: nextVault,
+    newGuestGold,
+  };
+}
+
+export async function reforgePermanentGear(
+  vault: PlayerVault,
+  itemUid: string,
+  lockedAffixIdx: number | null,
+  availableGold: number
+): Promise<{ ok: boolean; message: string; updatedVault?: PlayerVault; updatedItem?: GearItem; newGuestGold?: number }> {
+  const target = vault.permanentGear.find((g) => g.uid === itemUid);
+  if (!target) return { ok: false, message: '找不到此永久裝備。' };
+  const cost = lockedAffixIdx !== null ? 95 : 55;
+  if (availableGold < cost) {
+    return { ok: false, message: `洗鍊金幣不足（需要 ◆ ${cost}，目前 ◆ ${availableGold}）。` };
+  }
+  const goldRes = await adjustPlayerGold(-cost, availableGold);
+  if (!goldRes.ok) return { ok: false, message: goldRes.message || '金幣扣除失敗。' };
+
+  const forged: GearItem = { ...reforgeGearAffixes(target, lockedAffixIdx), isPermanent: true };
+  const nextVault: PlayerVault = {
+    ...vault,
+    permanentGear: vault.permanentGear.map((g) => (g.uid === itemUid ? forged : g)),
+  };
+  await saveVaultState(nextVault);
+  return {
+    ok: true,
+    message: `✨ 詞綴洗鍊完成！${lockedAffixIdx !== null ? '（已保留鎖定詞綴）' : ''}目前戰力 ${forged.powerRating}！`,
+    updatedVault: nextVault,
+    updatedItem: forged,
+    newGuestGold: auth.currentUser ? undefined : goldRes.newGold,
+  };
+}
+
+export async function salvagePermanentGear(
+  vault: PlayerVault,
+  itemUid: string,
+  availableGold: number
+): Promise<{ ok: boolean; message: string; updatedVault?: PlayerVault; newGuestGold?: number }> {
+  const target = vault.permanentGear.find((g) => g.uid === itemUid);
+  if (!target) return { ok: false, message: '找不到此裝備。' };
+  const refund = Math.max(40, Math.round(target.permanentizeCost * 0.45));
+  const goldRes = await adjustPlayerGold(refund, availableGold);
+  const nextVault: PlayerVault = {
+    ...vault,
+    permanentGear: vault.permanentGear.filter((g) => g.uid !== itemUid),
+    equippedWeaponId: vault.equippedWeaponId === itemUid ? null : vault.equippedWeaponId,
+    equippedArmorId: vault.equippedArmorId === itemUid ? null : vault.equippedArmorId,
+    equippedPetId: vault.equippedPetId === itemUid ? null : vault.equippedPetId,
+  };
+  await saveVaultState(nextVault);
+  return {
+    ok: true,
+    message: `♻️ 已分解【${target.name}】，回收堡壘金幣 +◆ ${refund}！`,
+    updatedVault: nextVault,
+    newGuestGold: auth.currentUser ? undefined : goldRes.newGold,
+  };
+}
+
+export function loadLocalMetaV8(): PlayerMetaV8 {
+  try {
+    const raw = localStorage.getItem(META_V8_KEY);
+    if (!raw) return createDefaultMetaV8();
+    const parsed = JSON.parse(raw) as Partial<PlayerMetaV8>;
+    const def = createDefaultMetaV8();
+    return {
+      ...def,
+      ...parsed,
+      unlockedSkins: Array.isArray(parsed.unlockedSkins)
+        ? Array.from(new Set(['default', ...parsed.unlockedSkins])) as PlayerMetaV8['unlockedSkins']
+        : def.unlockedSkins,
+      unlockedVfx: Array.isArray(parsed.unlockedVfx)
+        ? Array.from(new Set(['default', ...parsed.unlockedVfx])) as PlayerMetaV8['unlockedVfx']
+        : def.unlockedVfx,
+      claimedFreeTiers: Array.isArray(parsed.claimedFreeTiers) ? parsed.claimedFreeTiers : [],
+      claimedPremiumTiers: Array.isArray(parsed.claimedPremiumTiers) ? parsed.claimedPremiumTiers : [],
+      codexEvolutions: Array.isArray(parsed.codexEvolutions) ? parsed.codexEvolutions : [],
+      codexBosses: Array.isArray(parsed.codexBosses) ? parsed.codexBosses : [],
+    };
+  } catch {
+    return createDefaultMetaV8();
+  }
+}
+
+export function saveLocalMetaV8(meta: PlayerMetaV8): void {
+  try {
+    localStorage.setItem(META_V8_KEY, JSON.stringify({ ...meta, updatedAtMs: Date.now() }));
+  } catch {
+    // ignore storage quota
+  }
+}
+
+export async function syncCloudMetaV8(localMeta: PlayerMetaV8): Promise<PlayerMetaV8> {
+  const user = auth.currentUser;
+  if (!user) return localMeta;
+  try {
+    const idToken = await user.getIdToken();
+    const res = await fetch('/api/meta/state', {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!res.ok) return localMeta;
+    const data = await res.json();
+    if (!data.exists || !data.meta) {
+      await saveCloudMetaV8(localMeta);
+      return localMeta;
+    }
+    const c = data.meta as Partial<PlayerMetaV8>;
+    const merged: PlayerMetaV8 = {
+      ...localMeta,
+      ...c,
+      crystals: Math.max(localMeta.crystals, Number(c.crystals) || 0),
+      trialTickets: Math.max(localMeta.trialTickets, Number(c.trialTickets) || 0),
+      vipPrivilege: Boolean(localMeta.vipPrivilege || c.vipPrivilege),
+      seasonPremium: Boolean(localMeta.seasonPremium || c.seasonPremium),
+      seasonXp: Math.max(localMeta.seasonXp, Number(c.seasonXp) || 0),
+      claimedFreeTiers: Array.from(new Set([...(localMeta.claimedFreeTiers || []), ...(c.claimedFreeTiers || [])])),
+      claimedPremiumTiers: Array.from(new Set([...(localMeta.claimedPremiumTiers || []), ...(c.claimedPremiumTiers || [])])),
+      unlockedSkins: Array.from(new Set(['default', ...(localMeta.unlockedSkins || []), ...(c.unlockedSkins || [])])) as PlayerMetaV8['unlockedSkins'],
+      unlockedVfx: Array.from(new Set(['default', ...(localMeta.unlockedVfx || []), ...(c.unlockedVfx || [])])) as PlayerMetaV8['unlockedVfx'],
+      codexEvolutions: Array.from(new Set([...(localMeta.codexEvolutions || []), ...(c.codexEvolutions || [])])),
+      codexBosses: Array.from(new Set([...(localMeta.codexBosses || []), ...(c.codexBosses || [])])),
+      dailyBestScore:
+        localMeta.dailyBestDateKey === c.dailyBestDateKey
+          ? Math.max(localMeta.dailyBestScore, Number(c.dailyBestScore) || 0)
+          : (c.dailyBestDateKey || '') >= (localMeta.dailyBestDateKey || '')
+            ? Number(c.dailyBestScore) || 0
+            : localMeta.dailyBestScore,
+      updatedAtMs: Date.now(),
+    };
+    saveLocalMetaV8(merged);
+    await saveCloudMetaV8(merged);
+    return merged;
+  } catch {
+    return localMeta;
+  }
+}
+
+export async function saveCloudMetaV8(meta: PlayerMetaV8): Promise<void> {
+  saveLocalMetaV8(meta);
+  const user = auth.currentUser;
+  if (!user) return;
+  try {
+    const idToken = await user.getIdToken();
+    await fetch('/api/meta/state', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(meta),
+    });
+  } catch {
+    // non-fatal background sync
+  }
+}
+
+export async function fetchDailyLeaderboard(dateKey: string): Promise<DailyLeaderboardEntry[]> {
+  try {
+    const res = await fetch(`/api/daily/leaderboard?date=${encodeURIComponent(dateKey)}`);
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data.entries) ? (data.entries as DailyLeaderboardEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function submitDailyScore(
+  dateKey: string,
+  avatarId: AvatarId,
+  score: number,
+  zeroDepth: number,
+  kills: number
+): Promise<{ ok: boolean }> {
+  const user = auth.currentUser;
+  if (!user) return { ok: false };
+  try {
+    const idToken = await user.getIdToken();
+    const res = await fetch('/api/daily/leaderboard', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        dateKey,
+        avatarId,
+        score,
+        zeroDepth,
+        kills,
+        playerName: user.displayName || '零秒特工',
+      }),
+    });
+    return { ok: res.ok };
+  } catch {
+    return { ok: false };
+  }
 }

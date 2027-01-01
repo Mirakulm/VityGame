@@ -14,7 +14,7 @@ export type WeaponId =
 export type ArmorId = 'aegis_plate' | 'chrono_cloak' | 'lucky_jacket' | 'berserk_vest';
 export type PetId = 'turret_drone' | 'magnet_cat' | 'bounty_bot' | 'chrono_owl';
 
-export type LootRarity = 'common' | 'rare' | 'epic' | 'legendary';
+export type LootRarity = 'common' | 'rare' | 'epic' | 'legendary' | 'mythic';
 export type ZoneId = 'center' | 'west' | 'north' | 'east' | 'boss';
 
 export type BiomeId = 'cryo_lab' | 'crimson_reactor' | 'neon_shrine' | 'golden_vault' | 'void_rift';
@@ -269,6 +269,8 @@ export const MAP_ZONES: MapZoneSpec[] = [
   },
 ];
 
+export const RARITY_ORDER: LootRarity[] = ['common', 'rare', 'epic', 'legendary', 'mythic'];
+
 export const RARITY_META: Record<
   LootRarity,
   { label: string; hex: string; num: number; dmgMult: number; affixCount: number; permCost: number }
@@ -277,6 +279,7 @@ export const RARITY_META: Record<
   rare: { label: '稀有', hex: '#38bdf8', num: 0x38bdf8, dmgMult: 1.26, affixCount: 1, permCost: 160 },
   epic: { label: '史詩', hex: '#e879f9', num: 0xe879f9, dmgMult: 1.58, affixCount: 2, permCost: 260 },
   legendary: { label: '傳說', hex: '#facc15', num: 0xfacc15, dmgMult: 2.05, affixCount: 3, permCost: 420 },
+  mythic: { label: '神話', hex: '#fb7185', num: 0xfb7185, dmgMult: 2.68, affixCount: 4, permCost: 680 },
 };
 
 export const WEAPONS: Record<WeaponId, WeaponBaseSpec> = {
@@ -492,15 +495,16 @@ export function rollGearLoot(
   luckBonus = 0,
   guaranteedMinRarity?: LootRarity
 ): GearItem {
-  const order: LootRarity[] = ['common', 'rare', 'epic', 'legendary'];
-  const minIdx = guaranteedMinRarity ? order.indexOf(guaranteedMinRarity) : 0;
+  const order: LootRarity[] = RARITY_ORDER;
+  const minIdx = guaranteedMinRarity ? Math.max(0, order.indexOf(guaranteedMinRarity)) : 0;
   const luck = zoneLevel * 0.045 + zeroDepth * 0.18 + luckBonus * 0.55;
   const r = Math.random();
   let rarityIdx = 0;
-  if (r < 0.08 + luck * 0.42) rarityIdx = 3;
-  else if (r < 0.28 + luck * 0.65) rarityIdx = 2;
+  if (r < 0.018 + Math.max(0, zeroDepth - 1) * 0.03 + luck * 0.08) rarityIdx = 4;
+  else if (r < 0.09 + luck * 0.42) rarityIdx = 3;
+  else if (r < 0.29 + luck * 0.65) rarityIdx = 2;
   else if (r < 0.66 + luck * 0.5) rarityIdx = 1;
-  rarityIdx = Math.max(minIdx, Math.min(3, rarityIdx));
+  rarityIdx = Math.max(minIdx, Math.min(4, rarityIdx));
 
   const rarity = order[rarityIdx];
   const rMeta = RARITY_META[rarity];
@@ -515,7 +519,7 @@ export function rollGearLoot(
     const dmgBonus = affixes.reduce((s, a) => s + (a.damagePct || 0), 0);
     const spdBonus = affixes.reduce((s, a) => s + (a.attackSpeedPct || 0), 0);
     const damage = Math.round(base.baseDamage * rMeta.dmgMult * scale * (1 + dmgBonus));
-    const attackCooldownMs = Math.max(115, Math.round(base.attackCooldownMs / (1 + spdBonus)));
+    const attackCooldownMs = Math.max(110, Math.round(base.attackCooldownMs / (1 + spdBonus)));
     const powerRating = Math.round(damage * (1000 / attackCooldownMs) * (1 + rarityIdx * 0.24));
     return {
       uid,
@@ -543,7 +547,7 @@ export function rollGearLoot(
     const base = ARMORS[itemId];
     const affixes = [...ARMOR_AFFIX_POOL].sort(() => Math.random() - 0.5).slice(0, rMeta.affixCount);
     const extraGuard = affixes.reduce((s, a) => s + (a.guardBonus || 0), 0);
-    const guardVal = base.bonusGuard + (rarityIdx >= 2 ? 1 : 0) + extraGuard;
+    const guardVal = base.bonusGuard + (rarityIdx >= 2 ? 1 : 0) + (rarityIdx >= 4 ? 1 : 0) + extraGuard;
     const powerRating = Math.round((85 + guardVal * 35) * rMeta.dmgMult * scale);
     return {
       uid,
@@ -587,6 +591,123 @@ export function rollGearLoot(
     isPermanent: false,
     permanentizeCost: rMeta.permCost,
   };
+}
+
+function getAffixPoolForSlot(slot: GearSlot): GearAffix[] {
+  return slot === 'weapon' ? WEAPON_AFFIX_POOL : slot === 'armor' ? ARMOR_AFFIX_POOL : PET_AFFIX_POOL;
+}
+
+export function recalcGearFromAffixes(item: GearItem, targetRarity: LootRarity, affixes: GearAffix[]): GearItem {
+  const rarityIdx = Math.max(0, RARITY_ORDER.indexOf(targetRarity));
+  const rMeta = RARITY_META[targetRarity];
+  const prevMeta = RARITY_META[item.rarity] || RARITY_META.common;
+  const ratio = rMeta.dmgMult / Math.max(0.5, prevMeta.dmgMult);
+
+  if (item.slot === 'weapon') {
+    const base = WEAPONS[item.itemId as WeaponId] || WEAPONS.chrono_twinblade;
+    const dmgBonus = affixes.reduce((s, a) => s + (a.damagePct || 0), 0);
+    const spdBonus = affixes.reduce((s, a) => s + (a.attackSpeedPct || 0), 0);
+    const prevDmgBonus = item.affixes.reduce((s, a) => s + (a.damagePct || 0), 0);
+    const baseScaled = Math.max(base.baseDamage * rMeta.dmgMult, (item.baseValue / Math.max(1, 1 + prevDmgBonus)) * ratio);
+    const damage = Math.round(baseScaled * (1 + dmgBonus));
+    const attackCooldownMs = Math.max(108, Math.round(base.attackCooldownMs / (1 + spdBonus)));
+    const powerRating = Math.round(damage * (1000 / attackCooldownMs) * (1 + rarityIdx * 0.25));
+    return {
+      ...item,
+      rarity: targetRarity,
+      rarityLabel: rMeta.label,
+      rarityColorHex: rMeta.hex,
+      rarityColorNum: rMeta.num,
+      name: `${rMeta.label}・${base.name}`,
+      powerRating,
+      baseStatLabel: `傷害 ${damage}｜攻速 ${(1000 / attackCooldownMs).toFixed(1)}/s`,
+      baseValue: damage,
+      attackCooldownMs,
+      affixes,
+      permanentizeCost: rMeta.permCost,
+    };
+  }
+
+  if (item.slot === 'armor') {
+    const base = ARMORS[item.itemId as ArmorId] || ARMORS.aegis_plate;
+    const extraGuard = affixes.reduce((s, a) => s + (a.guardBonus || 0), 0);
+    const guardVal = base.bonusGuard + (rarityIdx >= 2 ? 1 : 0) + (rarityIdx >= 4 ? 1 : 0) + extraGuard;
+    const powerRating = Math.round(Math.max(item.powerRating * ratio, (90 + guardVal * 38) * rMeta.dmgMult));
+    return {
+      ...item,
+      rarity: targetRarity,
+      rarityLabel: rMeta.label,
+      rarityColorHex: rMeta.hex,
+      rarityColorNum: rMeta.num,
+      name: `${rMeta.label}・${base.name}`,
+      powerRating,
+      baseStatLabel: `防護 +${guardVal}｜減扣秒 -${(base.timeLossReductionSec * (1 + rarityIdx * 0.16)).toFixed(1)}s`,
+      baseValue: guardVal,
+      affixes,
+      permanentizeCost: rMeta.permCost,
+    };
+  }
+
+  const base = PETS[item.itemId as PetId] || PETS.turret_drone;
+  const petDmg = Math.round(Math.max(base.attackDamage * rMeta.dmgMult, item.baseValue * ratio));
+  const powerRating = Math.round((95 + petDmg * 3.2) * rMeta.dmgMult);
+  return {
+    ...item,
+    rarity: targetRarity,
+    rarityLabel: rMeta.label,
+    rarityColorHex: rMeta.hex,
+    rarityColorNum: rMeta.num,
+    name: `${rMeta.label}・${base.name}`,
+    powerRating,
+    baseStatLabel: `協戰火力 ${petDmg}｜磁力 +${base.magnetBonus.toFixed(0)}m`,
+    baseValue: petDmg,
+    affixes,
+    permanentizeCost: rMeta.permCost,
+  };
+}
+
+export function getGearAscendCost(rarity: LootRarity): number {
+  const costs: Record<LootRarity, number> = {
+    common: 120,
+    rare: 220,
+    epic: 360,
+    legendary: 580,
+    mythic: 0,
+  };
+  return costs[rarity];
+}
+
+export function upgradeGearRarity(item: GearItem): GearItem | null {
+  const idx = RARITY_ORDER.indexOf(item.rarity);
+  if (idx < 0 || idx >= RARITY_ORDER.length - 1) return null;
+  const nextRarity = RARITY_ORDER[idx + 1];
+  const targetCount = RARITY_META[nextRarity].affixCount;
+  const pool = getAffixPoolForSlot(item.slot);
+  const existingLabels = new Set(item.affixes.map((a) => a.label));
+  const nextAffixes = [...item.affixes];
+  const candidates = [...pool].filter((a) => !existingLabels.has(a.label)).sort(() => Math.random() - 0.5);
+  while (nextAffixes.length < targetCount && candidates.length > 0) {
+    nextAffixes.push(candidates.shift()!);
+  }
+  return recalcGearFromAffixes(item, nextRarity, nextAffixes);
+}
+
+export function reforgeGearAffixes(item: GearItem, lockedIndex: number | null): GearItem {
+  const targetCount = Math.max(1, RARITY_META[item.rarity]?.affixCount || 1);
+  const pool = getAffixPoolForSlot(item.slot);
+  const locked =
+    lockedIndex !== null && lockedIndex >= 0 && lockedIndex < item.affixes.length
+      ? item.affixes[lockedIndex]
+      : null;
+  const candidates = [...pool]
+    .filter((a) => !locked || a.label !== locked.label)
+    .sort(() => Math.random() - 0.5);
+  const nextAffixes: GearAffix[] = [];
+  if (locked) nextAffixes.push(locked);
+  while (nextAffixes.length < targetCount && candidates.length > 0) {
+    nextAffixes.push(candidates.shift()!);
+  }
+  return recalcGearFromAffixes(item, item.rarity, nextAffixes);
 }
 
 // 5 Distinct Procedural Dungeon Biomes (rotates/varies every floor!)
@@ -1136,11 +1257,30 @@ export interface RunSummary {
   frozenCount?: number;
   npcRescuedThisRun?: boolean;
   maxCombo?: number;
+  isDaily?: boolean;
+  dailyDateKey?: string;
+  evolutions?: SuperEvolutionId[];
+  defeatedBosses?: BossArchetypeId[];
+  miracleReviveUsed?: boolean;
+  bossHpRemainingPct?: number;
   reason: 'time_up' | 'aborted';
 }
 
 export interface RunRecord
-  extends Omit<RunSummary, 'reason' | 'finalWeaponName' | 'frozenCount' | 'npcRescuedThisRun' | 'maxCombo'> {
+  extends Omit<
+    RunSummary,
+    | 'reason'
+    | 'finalWeaponName'
+    | 'frozenCount'
+    | 'npcRescuedThisRun'
+    | 'maxCombo'
+    | 'isDaily'
+    | 'dailyDateKey'
+    | 'evolutions'
+    | 'defeatedBosses'
+    | 'miracleReviveUsed'
+    | 'bossHpRemainingPct'
+  > {
   id: string;
   ownerId: string;
   playerName: string;
@@ -1199,5 +1339,693 @@ export function createDefaultVault(uid: string): PlayerVault {
     equippedWeaponId: null,
     equippedArmorId: null,
     equippedPetId: null,
+  };
+}
+
+// ==================== v8.0 SUPER WEAPON EVOLUTIONS ====================
+export type SuperEvolutionId =
+  | 'crimson_senbonzakura'
+  | 'golden_starfall'
+  | 'chrono_singularity'
+  | 'root_storm_overdrive'
+  | 'solar_cataclysm'
+  | 'absolute_zero_aegis';
+
+export interface SuperEvolutionSpec {
+  id: SuperEvolutionId;
+  name: string;
+  icon: string;
+  accentHex: string;
+  accentNum: number;
+  requiredChipId: string;
+  requiredChipLevel: number;
+  matchingWeapons: WeaponId[];
+  matchingAvatars: AvatarId[];
+  recipeHint: string;
+  description: string;
+}
+
+export const SUPER_EVOLUTIONS: SuperEvolutionSpec[] = [
+  {
+    id: 'crimson_senbonzakura',
+    name: '紅月・千本櫻萬刃',
+    icon: '🌺',
+    accentHex: '#fb7185',
+    accentNum: 0xfb7185,
+    requiredChipId: 'phantom_swords',
+    requiredChipLevel: 3,
+    matchingWeapons: ['sakura_katana'],
+    matchingAvatars: ['sakura'],
+    recipeHint: '緋櫻太刀／緋櫻武士 ＋ 幻影飛劍陣 LV.3',
+    description: '8 柄紅月巨劍環繞高速處決，每次攻擊額外齊射 3 道追蹤穿盾櫻月斬波！',
+  },
+  {
+    id: 'golden_starfall',
+    name: '天基・黃金衛星軌道砲',
+    icon: '🛰️',
+    accentHex: '#facc15',
+    accentNum: 0xfacc15,
+    requiredChipId: 'orbital_lightning',
+    requiredChipLevel: 3,
+    matchingWeapons: ['gilded_pistols', 'quantum_railgun'],
+    matchingAvatars: ['gilded'],
+    recipeHint: '鎏金雙槍／磁軌砲／鎏金槍手 ＋ 天譴落雷 LV.3',
+    description: '每 1.8 秒從軌道降下三連發黃金穿甲雷射，必暴破盾並從敵人身上炸出金幣雨！',
+  },
+  {
+    id: 'chrono_singularity',
+    name: '終焉・零秒時空奇點',
+    icon: '🌌',
+    accentHex: '#22d3ee',
+    accentNum: 0x22d3ee,
+    requiredChipId: 'black_hole',
+    requiredChipLevel: 3,
+    matchingWeapons: ['chrono_twinblade'],
+    matchingAvatars: ['chrono'],
+    recipeHint: '時空雙刃／時空行者 ＋ 黑洞發生器 LV.3',
+    description: '生成超大青金時空奇點，吞噬彈幕反轉成反擊雷射，每次奇點坍縮回復 +0.6 秒！',
+  },
+  {
+    id: 'root_storm_overdrive',
+    name: 'ROOT・病毒蜂群超載',
+    icon: '🦠',
+    accentHex: '#34d399',
+    accentNum: 0x34d399,
+    requiredChipId: 'homing_missiles',
+    requiredChipLevel: 3,
+    matchingWeapons: ['cyber_whip'],
+    matchingAvatars: ['hacker'],
+    recipeHint: '駭客電弧鞭／霓虹駭客 ＋ 追蹤微導彈 LV.3',
+    description: '持續齊射翡翠病毒蜂群導彈，命中直接疊滿木馬病毒並引爆全房破盾連鎖核爆！',
+  },
+  {
+    id: 'solar_cataclysm',
+    name: '破界・熾陽滅世隕星',
+    icon: '☀️',
+    accentHex: '#f97316',
+    accentNum: 0xf97316,
+    requiredChipId: 'meteor_rain',
+    requiredChipLevel: 3,
+    matchingWeapons: ['breaker_greatsword'],
+    matchingAvatars: [],
+    recipeHint: '破界重劍 ＋ 炎爆流星墜落 LV.3',
+    description: '每 2.1 秒召喚三連超巨熾陽隕星轟炸，造成 2 倍 Boss 破防值並燃燒全場！',
+  },
+  {
+    id: 'absolute_zero_aegis',
+    name: '極寒・絕對零度冰蓮',
+    icon: '💠',
+    accentHex: '#38bdf8',
+    accentNum: 0x38bdf8,
+    requiredChipId: 'cryo_nova',
+    requiredChipLevel: 3,
+    matchingWeapons: ['frost_drones'],
+    matchingAvatars: [],
+    recipeHint: '極寒浮游砲 ＋ 絕對零度冰環 LV.3',
+    description: '每 1.9 秒爆發冰蓮衝擊環，直接凍結小怪並對所有冰緩目標觸發 1.85× 碎冰暴擊！',
+  },
+];
+
+export function getEvolutionById(id: SuperEvolutionId): SuperEvolutionSpec | undefined {
+  return SUPER_EVOLUTIONS.find((e) => e.id === id);
+}
+
+export function findNewlyAwakenedEvolution(
+  avatarId: AvatarId,
+  weaponId: WeaponId,
+  chipCounts: Record<string, number>,
+  alreadyUnlocked: Set<SuperEvolutionId>
+): SuperEvolutionSpec | null {
+  for (const evo of SUPER_EVOLUTIONS) {
+    if (alreadyUnlocked.has(evo.id)) continue;
+    const chipLv = chipCounts[evo.requiredChipId] || 0;
+    if (chipLv < evo.requiredChipLevel) continue;
+    if (evo.matchingWeapons.includes(weaponId) || evo.matchingAvatars.includes(avatarId)) {
+      return evo;
+    }
+  }
+  return null;
+}
+
+// ==================== v8.0 DUNGEON RANDOM EVENTS ====================
+export type DungeonEventKind = 'time_altar' | 'black_market' | 'trial_monolith';
+
+export interface DungeonEventChoice {
+  id: string;
+  title: string;
+  subtitle: string;
+  badge: string;
+  disabled?: boolean;
+  tone: 'danger' | 'gold' | 'cyan' | 'neutral';
+}
+
+export interface DungeonEventPrompt {
+  eventId: string;
+  kind: DungeonEventKind;
+  kicker: string;
+  title: string;
+  icon: string;
+  description: string;
+  choices: DungeonEventChoice[];
+}
+
+// ==================== v8.0 DAILY GLOBAL SEED CHALLENGE ====================
+export type DailyMutatorId =
+  | 'dodge_fiesta'
+  | 'glass_cannon'
+  | 'chrono_overclock'
+  | 'midas_rush'
+  | 'breaker_frenzy'
+  | 'bullet_storm'
+  | 'evo_accel';
+
+export interface DailyChallengeSpec {
+  dateKey: string;
+  seed: number;
+  mutatorId: DailyMutatorId;
+  mutatorName: string;
+  mutatorIcon: string;
+  mutatorDesc: string;
+  damageMult: number;
+  enemyBulletSpeedMult: number;
+  stopDrainMult: number;
+  goldMult: number;
+  breakMult: number;
+  dodgeTimeBonus: number;
+  startTimeAdjust: number;
+  xpMult: number;
+}
+
+const DAILY_MUTATORS: Omit<DailyChallengeSpec, 'dateKey' | 'seed'>[] = [
+  {
+    mutatorId: 'dodge_fiesta',
+    mutatorName: '極限閃避嘉年華',
+    mutatorIcon: '⚡',
+    mutatorDesc: '極限閃避獎勵時間翻倍 (+2.4s) 且全技能冷卻極速刷新，但敵彈速度 +18%！',
+    damageMult: 1.05,
+    enemyBulletSpeedMult: 1.18,
+    stopDrainMult: 1.0,
+    goldMult: 1.35,
+    breakMult: 1.25,
+    dodgeTimeBonus: 2.4,
+    startTimeAdjust: 0,
+    xpMult: 1.2,
+  },
+  {
+    mutatorId: 'glass_cannon',
+    mutatorName: '玻璃大砲極限輸出',
+    mutatorIcon: '💥',
+    mutatorDesc: '主角全傷害 +65%！但起始秒數 -4 秒且敵方彈速 +22%，刀尖起舞！',
+    damageMult: 1.65,
+    enemyBulletSpeedMult: 1.22,
+    stopDrainMult: 1.0,
+    goldMult: 1.4,
+    breakMult: 1.3,
+    dodgeTimeBonus: 1.4,
+    startTimeAdjust: -4,
+    xpMult: 1.25,
+  },
+  {
+    mutatorId: 'chrono_overclock',
+    mutatorName: '無限時停超頻實驗',
+    mutatorIcon: '⏳',
+    mutatorDesc: '時停耗能大幅減少 45%！起手僅 25 秒，靠時停繞背與連殺滾出秒數！',
+    damageMult: 1.1,
+    enemyBulletSpeedMult: 1.12,
+    stopDrainMult: 0.55,
+    goldMult: 1.3,
+    breakMult: 1.2,
+    dodgeTimeBonus: 1.2,
+    startTimeAdjust: -5,
+    xpMult: 1.15,
+  },
+  {
+    mutatorId: 'midas_rush',
+    mutatorName: '黃金狂潮大淘金',
+    mutatorIcon: '🪙',
+    mutatorDesc: '金幣與經驗獲取 2.2 倍！盡情掃蕩黑市商人並快速覺醒超武衝高分！',
+    damageMult: 1.0,
+    enemyBulletSpeedMult: 1.08,
+    stopDrainMult: 1.0,
+    goldMult: 2.2,
+    breakMult: 1.1,
+    dodgeTimeBonus: 1.2,
+    startTimeAdjust: 2,
+    xpMult: 1.8,
+  },
+  {
+    mutatorId: 'breaker_frenzy',
+    mutatorName: '重裝破防狂宴',
+    mutatorIcon: '🔨',
+    mutatorDesc: 'Boss 破防速度 +100%、破防期間輸出超爽，挑戰單日最速推層！',
+    damageMult: 1.2,
+    enemyBulletSpeedMult: 1.15,
+    stopDrainMult: 0.9,
+    goldMult: 1.35,
+    breakMult: 2.0,
+    dodgeTimeBonus: 1.5,
+    startTimeAdjust: 0,
+    xpMult: 1.25,
+  },
+  {
+    mutatorId: 'bullet_storm',
+    mutatorName: '彈幕煉獄反殺賽',
+    mutatorIcon: '🌀',
+    mutatorDesc: '敵彈高速狂襲 (+26%)，但全傷害 +40% 且金幣 1.8 倍，時停反彈大顯神威！',
+    damageMult: 1.4,
+    enemyBulletSpeedMult: 1.26,
+    stopDrainMult: 0.8,
+    goldMult: 1.8,
+    breakMult: 1.35,
+    dodgeTimeBonus: 2.0,
+    startTimeAdjust: 0,
+    xpMult: 1.3,
+  },
+  {
+    mutatorId: 'evo_accel',
+    mutatorName: '超武極速覺醒日',
+    mutatorIcon: '🌺',
+    mutatorDesc: '升級經驗值獲取 2.0 倍！開局 90 秒內就能輕鬆覺醒紅月／衛星等超武！',
+    damageMult: 1.15,
+    enemyBulletSpeedMult: 1.1,
+    stopDrainMult: 0.9,
+    goldMult: 1.4,
+    breakMult: 1.25,
+    dodgeTimeBonus: 1.2,
+    startTimeAdjust: 2,
+    xpMult: 2.0,
+  },
+];
+
+export function getTaiwanDateKey(now = new Date()): string {
+  // Deterministic UTC+8 (Asia/Taipei) YYYY-MM-DD key so all players share the same daily seed
+  const utcMs = now.getTime() + 8 * 3600 * 1000;
+  const d = new Date(utcMs);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function getDailyChallengeInfo(now = new Date()): DailyChallengeSpec {
+  const dateKey = getTaiwanDateKey(now);
+  let hash = 2166136261;
+  for (let i = 0; i < dateKey.length; i += 1) {
+    hash ^= dateKey.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const seed = hash >>> 0;
+  const mutator = DAILY_MUTATORS[seed % DAILY_MUTATORS.length];
+  return {
+    dateKey,
+    seed,
+    ...mutator,
+  };
+}
+
+export interface DailyLeaderboardEntry {
+  ownerId: string;
+  playerName: string;
+  avatarId: AvatarId;
+  score: number;
+  zeroDepth: number;
+  kills: number;
+  dateKey: string;
+}
+
+// ==================== v8.0 3D HERO SKINS & SLASH VFX SHOP ====================
+export type SkinId =
+  | 'default'
+  | 'sweet_cyber'
+  | 'mecha_gold'
+  | 'crimson_oni'
+  | 'starlight_void'
+  | 'emerald_matrix';
+
+export type SlashVfxId =
+  | 'default'
+  | 'golden_dragon'
+  | 'galaxy_prism'
+  | 'sakura_storm'
+  | 'plasma_cyan';
+
+export interface HeroSkinSpec {
+  id: SkinId;
+  name: string;
+  badge: string;
+  icon: string;
+  accentHex: string;
+  description: string;
+  priceGold: number;
+  priceCrystals: number;
+  passTierUnlock?: number;
+  palette: {
+    hair: number;
+    coat: number;
+    inner: number;
+    pants: number;
+    boot: number;
+    cape: number;
+    haloColor: number;
+    crownKind: 'none' | 'heart' | 'wings' | 'oni_horns' | 'star_crown' | 'visor';
+  } | null;
+}
+
+export const HERO_SKINS: HeroSkinSpec[] = [
+  {
+    id: 'default',
+    name: '經典特工原裝',
+    badge: '免費預設',
+    icon: '🎖️',
+    accentHex: '#38bdf8',
+    description: '各化身專屬原創塗裝與立體飾品。',
+    priceGold: 0,
+    priceCrystals: 0,
+    palette: null,
+  },
+  {
+    id: 'sweet_cyber',
+    name: '甜蜜星願・限定造型',
+    badge: '人氣限定',
+    icon: '🍓',
+    accentHex: '#f472b6',
+    description: '奶油白 × 草莓粉金邊禮服塗裝，附帶頭頂粉金星冠與櫻粉光環！',
+    priceGold: 450,
+    priceCrystals: 120,
+    palette: {
+      hair: 0xf472b6,
+      coat: 0xfff1f2,
+      inner: 0xfda4af,
+      pants: 0xbe185d,
+      boot: 0xfb7185,
+      cape: 0xf9a8d4,
+      haloColor: 0xf472b6,
+      crownKind: 'heart',
+    },
+  },
+  {
+    id: 'mecha_gold',
+    name: '黃金帝王・零秒機甲',
+    badge: '戰令尊榮',
+    icon: '👑',
+    accentHex: '#facc15',
+    description: '黑曜曜金戰甲配熾金雙翼光環，展現頂級神裝氣場！',
+    priceGold: 900,
+    priceCrystals: 240,
+    passTierUnlock: 10,
+    palette: {
+      hair: 0xfde047,
+      coat: 0x1c1917,
+      inner: 0xfacc15,
+      pants: 0x292524,
+      boot: 0xeab308,
+      cape: 0xfacc15,
+      haloColor: 0xfde047,
+      crownKind: 'wings',
+    },
+  },
+  {
+    id: 'crimson_oni',
+    name: '緋紅鬼面・修羅浪人',
+    badge: '史詩外觀',
+    icon: '👹',
+    accentHex: '#ef4444',
+    description: '漆黑赤金武者鎧甲搭配雙赤焰鬼角，近戰衝陣霸氣十足！',
+    priceGold: 620,
+    priceCrystals: 160,
+    palette: {
+      hair: 0xfef2f2,
+      coat: 0x450a0a,
+      inner: 0xef4444,
+      pants: 0x18181b,
+      boot: 0xdc2626,
+      cape: 0xf87171,
+      haloColor: 0xef4444,
+      crownKind: 'oni_horns',
+    },
+  },
+  {
+    id: 'starlight_void',
+    name: '星河虛空・幻影使徒',
+    badge: '傳說外觀',
+    icon: '🌌',
+    accentHex: '#c084fc',
+    description: '深空紫羅蘭星雲長袍配懸浮星芒皇冠，時停開關極致華麗！',
+    priceGold: 780,
+    priceCrystals: 200,
+    palette: {
+      hair: 0xe9d5ff,
+      coat: 0x1e1b4b,
+      inner: 0xa855f7,
+      pants: 0x0f172a,
+      boot: 0x7c3aed,
+      cape: 0xc084fc,
+      haloColor: 0xd8b4fe,
+      crownKind: 'star_crown',
+    },
+  },
+  {
+    id: 'emerald_matrix',
+    name: '矩陣零號・霓虹特務',
+    badge: '賽博塗裝',
+    icon: '💚',
+    accentHex: '#34d399',
+    description: '全黑匿蹤塗裝搭配翡翠霓虹全息眼罩，科技感拉滿！',
+    priceGold: 520,
+    priceCrystals: 140,
+    palette: {
+      hair: 0x064e3b,
+      coat: 0x052e16,
+      inner: 0x34d399,
+      pants: 0x090d16,
+      boot: 0x10b981,
+      cape: 0x34d399,
+      haloColor: 0x34d399,
+      crownKind: 'visor',
+    },
+  },
+];
+
+export interface SlashVfxSpec {
+  id: SlashVfxId;
+  name: string;
+  icon: string;
+  accentHex: string;
+  colorNum: number | null;
+  priceGold: number;
+  priceCrystals: number;
+  description: string;
+}
+
+export const SLASH_VFX_THEMES: SlashVfxSpec[] = [
+  {
+    id: 'default',
+    name: '原生武器光弧',
+    icon: '✨',
+    accentHex: '#94a3b8',
+    colorNum: null,
+    priceGold: 0,
+    priceCrystals: 0,
+    description: '依照目前配戴武器呈現原始光刃色彩。',
+  },
+  {
+    id: 'golden_dragon',
+    name: '金龍烈焰刀光',
+    icon: '🐉',
+    accentHex: '#facc15',
+    colorNum: 0xfacc15,
+    priceGold: 380,
+    priceCrystals: 100,
+    description: '所有近戰斬擊、刀氣與解凍衝擊波化為熾金龍焰！',
+  },
+  {
+    id: 'galaxy_prism',
+    name: '星河極光刀光',
+    icon: '🌠',
+    accentHex: '#c084fc',
+    colorNum: 0xc084fc,
+    priceGold: 460,
+    priceCrystals: 130,
+    description: '紫羅蘭星塵斬擊拖尾與極光爆裂環！',
+  },
+  {
+    id: 'sakura_storm',
+    name: '紅月落櫻刀光',
+    icon: '🌸',
+    accentHex: '#fb7185',
+    colorNum: 0xfb7185,
+    priceGold: 420,
+    priceCrystals: 110,
+    description: '濃郁緋紅櫻嵐刀光，配任何角色都自帶拔刀氣勢！',
+  },
+  {
+    id: 'plasma_cyan',
+    name: '量子電漿刀光',
+    icon: '⚡',
+    accentHex: '#22d3ee',
+    colorNum: 0x22d3ee,
+    priceGold: 340,
+    priceCrystals: 90,
+    description: '高壓冰藍電漿弧光（賽季戰令 LV.5 免費軌亦可領取）！',
+  },
+];
+
+export function getSkinById(id: SkinId): HeroSkinSpec {
+  return HERO_SKINS.find((s) => s.id === id) || HERO_SKINS[0];
+}
+
+export function getSlashVfxById(id: SlashVfxId): SlashVfxSpec {
+  return SLASH_VFX_THEMES.find((v) => v.id === id) || SLASH_VFX_THEMES[0];
+}
+
+// ==================== v8.0 ZERO SEASON 1 BATTLE PASS ====================
+export interface SeasonReward {
+  label: string;
+  icon: string;
+  gold?: number;
+  crystals?: number;
+  trialTickets?: number;
+  skinId?: SkinId;
+  vfxId?: SlashVfxId;
+  gearDropRarity?: LootRarity;
+}
+
+export interface SeasonPassTier {
+  level: number;
+  xpRequired: number;
+  freeReward: SeasonReward;
+  premiumReward: SeasonReward;
+}
+
+export const SEASON_PASS_TIERS: SeasonPassTier[] = [
+  {
+    level: 1,
+    xpRequired: 100,
+    freeReward: { label: '堡壘金幣 +120', icon: '◆', gold: 120 },
+    premiumReward: { label: '零秒結晶 +120', icon: '💎', crystals: 120 },
+  },
+  {
+    level: 2,
+    xpRequired: 250,
+    freeReward: { label: '造型體驗券 ×2', icon: '🎟️', trialTickets: 2 },
+    premiumReward: { label: '必出史詩裝備箱', icon: '📦', gearDropRarity: 'epic' },
+  },
+  {
+    level: 3,
+    xpRequired: 450,
+    freeReward: { label: '堡壘金幣 +180', icon: '◆', gold: 180 },
+    premiumReward: { label: '金龍烈焰刀光', icon: '🐉', vfxId: 'golden_dragon' },
+  },
+  {
+    level: 4,
+    xpRequired: 700,
+    freeReward: { label: '零秒結晶 +60', icon: '💎', crystals: 60 },
+    premiumReward: { label: '堡壘金幣 +350', icon: '◆', gold: 350 },
+  },
+  {
+    level: 5,
+    xpRequired: 1000,
+    freeReward: { label: '量子電漿刀光', icon: '⚡', vfxId: 'plasma_cyan' },
+    premiumReward: { label: '必出傳說裝備箱', icon: '🏆', gearDropRarity: 'legendary' },
+  },
+  {
+    level: 6,
+    xpRequired: 1350,
+    freeReward: { label: '造型體驗券 ×2', icon: '🎟️', trialTickets: 2 },
+    premiumReward: { label: '零秒結晶 +180', icon: '💎', crystals: 180 },
+  },
+  {
+    level: 7,
+    xpRequired: 1750,
+    freeReward: { label: '必出史詩裝備箱', icon: '📦', gearDropRarity: 'epic' },
+    premiumReward: { label: '星河極光刀光', icon: '🌠', vfxId: 'galaxy_prism' },
+  },
+  {
+    level: 8,
+    xpRequired: 2200,
+    freeReward: { label: '堡壘金幣 +300', icon: '◆', gold: 300 },
+    premiumReward: { label: '堡壘金幣 +600', icon: '◆', gold: 600 },
+  },
+  {
+    level: 9,
+    xpRequired: 2700,
+    freeReward: { label: '零秒結晶 +100', icon: '💎', crystals: 100 },
+    premiumReward: { label: '必出神話紅裝箱', icon: '🔴', gearDropRarity: 'mythic' },
+  },
+  {
+    level: 10,
+    xpRequired: 3300,
+    freeReward: { label: '必出傳說裝備箱', icon: '🏆', gearDropRarity: 'legendary' },
+    premiumReward: { label: '黃金帝王機甲 3D 造型', icon: '👑', skinId: 'mecha_gold' },
+  },
+];
+
+export interface PlayerMetaV8 {
+  crystals: number;
+  trialTickets: number;
+  vipPrivilege: boolean;
+  seasonPremium: boolean;
+  seasonXp: number;
+  claimedFreeTiers: number[];
+  claimedPremiumTiers: number[];
+  unlockedSkins: SkinId[];
+  equippedSkin: SkinId;
+  trialSkin: SkinId | null;
+  unlockedVfx: SlashVfxId[];
+  equippedVfx: SlashVfxId;
+  codexEvolutions: SuperEvolutionId[];
+  codexBosses: BossArchetypeId[];
+  dailyLastClearedKey: string | null;
+  dailyBestDateKey: string | null;
+  dailyBestScore: number;
+  dailySupplyDateKey: string | null;
+  updatedAtMs: number;
+}
+
+export function createDefaultMetaV8(): PlayerMetaV8 {
+  return {
+    crystals: 180, // Starter demo store crystals so players can immediately experience the shop/wardrobe!
+    trialTickets: 2, // 2 free 1-run 3D skin trial tickets
+    vipPrivilege: false,
+    seasonPremium: false,
+    seasonXp: 120, // Starts at Season Tier 1 ready to claim!
+    claimedFreeTiers: [],
+    claimedPremiumTiers: [],
+    unlockedSkins: ['default'],
+    equippedSkin: 'default',
+    trialSkin: null,
+    unlockedVfx: ['default'],
+    equippedVfx: 'default',
+    codexEvolutions: [],
+    codexBosses: [],
+    dailyLastClearedKey: null,
+    dailyBestDateKey: null,
+    dailyBestScore: 0,
+    dailySupplyDateKey: null,
+    updatedAtMs: Date.now(),
+  };
+}
+
+export function getSeasonLevelFromXp(xp: number): number {
+  let lv = 0;
+  for (const t of SEASON_PASS_TIERS) {
+    if (xp >= t.xpRequired) lv = t.level;
+  }
+  return lv;
+}
+
+export function getCodexMasteryBonus(meta: PlayerMetaV8): {
+  unlockedCount: number;
+  totalCount: number;
+  dmgBonusPct: number;
+  luckBonusPct: number;
+} {
+  const unlockedCount = meta.codexEvolutions.length + meta.codexBosses.length;
+  const totalCount = SUPER_EVOLUTIONS.length + BOSS_ORDER.length;
+  return {
+    unlockedCount,
+    totalCount,
+    dmgBonusPct: unlockedCount * 2,
+    luckBonusPct: unlockedCount * 2,
   };
 }
