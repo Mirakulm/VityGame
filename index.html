@@ -19,13 +19,14 @@
       <!-- Time-Stop Screen Vignette -->
       <div id="timestop-vignette" class="timestop-vignette hidden" aria-hidden="true"></div>
 
-      <!-- Anime Character Cut-In Banner (Unfreeze Burst & Skill 3 Ultimate!) -->
+      <!-- Compact Non-Blocking Top-Edge Anime Skill Cut-In Ribbon (Never obscures center battlefield!) -->
       <div id="cutin-overlay" class="cutin-overlay hidden" aria-hidden="true">
-        <div class="cutin-slash-bg"></div>
-        <img id="cutin-img" class="cutin-portrait" src="/art/hero_chrono.png" alt="" />
-        <div class="cutin-caption">
-          <span id="cutin-label" class="cutin-label">解凍爆發・重力奇點裂破</span>
-          <div id="cutin-quote" class="cutin-quote">「時間解凍——重力奇點，裂破！」</div>
+        <div class="cutin-ribbon">
+          <img id="cutin-img" class="cutin-portrait" src="/art/hero_chrono.png" alt="" />
+          <div class="cutin-caption">
+            <span id="cutin-label" class="cutin-label">解凍爆發・重力奇點裂破</span>
+            <div id="cutin-quote" class="cutin-quote">「時間反轉——把彈幕全數奉還！」</div>
+          </div>
         </div>
       </div>
 
@@ -36,10 +37,11 @@
             <div class="hud-left-hero">
               <img id="hud-hero-thumb" class="hud-hero-thumb" src="/art/hero_chrono.png" alt="" />
               <div class="hud-left-stats">
-                <div class="wave-badge" id="hud-zone">LV.1 外廳</div>
+                <div class="wave-badge" id="hud-zone">入口・冷凍實驗室</div>
                 <div class="room-sub-line">
                   <span id="hud-gold" class="mini-gold">◆ 0</span>
                   <span id="hud-kills" class="enemies-pill">☠ 0</span>
+                  <span id="hud-objective-pill" class="objective-pill">🔶 節點 2/2</span>
                 </div>
                 <div class="hp-row" id="hud-guard-row" aria-label="防護盾格數"></div>
               </div>
@@ -47,7 +49,7 @@
 
             <div class="timer-card" id="hud-timer-card">
               <div class="timer-label" id="hud-timer-label">REMAINING TIME</div>
-              <div class="timer-value" id="hud-timer">30.0</div>
+              <div class="timer-value" id="hud-timer">32.0</div>
             </div>
 
             <div class="hud-right-col">
@@ -56,16 +58,17 @@
                 <button id="btn-mute" class="icon-btn" type="button" title="切換音效" aria-label="切換音效">🔊</button>
                 <button id="btn-pause" class="icon-btn" type="button" title="暫停" aria-label="暫停">⏸</button>
               </div>
-              <canvas id="minimap-canvas" class="minimap-canvas" width="76" height="76" aria-label="5區戰術小地圖"></canvas>
+              <canvas id="minimap-canvas" class="minimap-canvas" width="76" height="76" aria-label="隨機迷宮小地圖"></canvas>
             </div>
           </div>
 
           <div class="weapon-xp-strip">
-            <div class="gear-mini-row">
+            <button id="btn-gear-drawer" class="gear-drawer-btn" type="button" title="檢視目前裝備與完整屬性">
               <span class="equipped-weapon-pill" id="hud-weapon-pill">⚔️ 時空雙刃</span>
               <span class="equipped-sub-pill hidden" id="hud-armor-pill">🛡️</span>
               <span class="equipped-sub-pill hidden" id="hud-pet-pill">🤖</span>
-            </div>
+              <span class="gear-inspect-tag">🎒 裝備</span>
+            </button>
             <div class="xp-bar-track" aria-label="升級經驗值">
               <div class="xp-bar-fill" id="hud-xp-fill"></div>
               <span class="xp-bar-text" id="hud-xp-text">LV.1 ・ 0 PTS</span>
@@ -75,11 +78,17 @@
           <!-- Active 3D Roguelike Skill Modules Bar -->
           <div id="hud-skills-strip" class="hud-skills-strip hidden"></div>
 
-          <!-- Boss HP Bar -->
+          <!-- Boss HP & Stagger/Break Bar -->
           <div id="boss-hp-wrap" class="boss-hp-wrap hidden">
-            <div class="boss-hp-label" id="boss-hp-name">LV.10 BOSS・零秒審判機</div>
+            <div class="boss-hp-label" id="boss-hp-name">BOSS・零秒審判機</div>
             <div class="boss-hp-track">
               <div class="boss-hp-fill" id="boss-hp-fill"></div>
+            </div>
+            <div class="boss-break-row">
+              <span class="boss-break-tag" id="boss-break-tag">破防 BREAK</span>
+              <div class="boss-break-track">
+                <div class="boss-break-fill" id="boss-break-fill"></div>
+              </div>
             </div>
           </div>
         </div>
@@ -94,7 +103,7 @@
 
         <!-- Quick ZERO Dimension Warp Prompt -->
         <div id="portal-prompt-wrap" class="portal-prompt-wrap hidden">
-          <button id="btn-enter-portal" class="portal-enter-btn" type="button">🌌 進入 ZERO 次元下一層</button>
+          <button id="btn-enter-portal" class="portal-enter-btn" type="button">🌌 進入下一個隨機迷宮（ZERO 下一層）</button>
         </div>
 
         <!-- Portrait Two-Thumb Ergonomic Action-RPG Control Dock -->
@@ -107,16 +116,23 @@
           </div>
 
           <div class="right-thumb-cluster">
+            <!-- Hero Unique Class Mechanic Gauge -->
+            <div id="hud-class-gauge" class="class-gauge-bar">
+              <span id="class-gauge-label" class="cg-label">奇點</span>
+              <div id="class-gauge-pips" class="cg-pips"></div>
+              <span id="class-gauge-bonus" class="cg-bonus hidden"></span>
+            </div>
+
             <!-- 3 Distinct Active Action Skills -->
             <div class="skill-row">
               <button id="btn-skill1" class="skill-btn s1" type="button" aria-label="主動技一">
                 <span class="skill-icon" id="skill1-icon">⚡</span>
-                <span class="skill-name" id="skill1-name">閃斬</span>
+                <span class="skill-name" id="skill1-name">折躍</span>
                 <span class="skill-cd hidden" id="skill1-cd"></span>
               </button>
               <button id="btn-skill2" class="skill-btn s2" type="button" aria-label="主動技二">
                 <span class="skill-icon" id="skill2-icon">🌀</span>
-                <span class="skill-name" id="skill2-name">旋風</span>
+                <span class="skill-name" id="skill2-name">反轉</span>
                 <span class="skill-cd hidden" id="skill2-cd"></span>
               </button>
               <button id="btn-skill3" class="skill-btn s3" type="button" aria-label="終極超載大招">
@@ -152,7 +168,7 @@
             <div class="keyart-gradient"></div>
             <div class="keyart-overlay-content">
               <div class="brand-block">
-                <span class="brand-kicker">v6.0 賽博動態音場・時停預留斬痕・技能融合與 Boss 二階段</span>
+                <span class="brand-kicker">v7.0 圓潤立體 3D 角色・每層隨機迷宮與 4 輪換 BOSS・可視化穿裝</span>
                 <h1 class="brand-title">零秒行動 <span>ZERO SECOND</span></h1>
               </div>
               <div class="auth-block" id="auth-block">
@@ -197,13 +213,13 @@
           <section id="tab-play" class="tab-panel active">
             <div id="permanent-loadout-strip" class="perm-loadout-strip"></div>
             <div class="section-caption">
-              時停衝刺刻下「預留斬痕」解凍引爆，疊加 3 大技能融合（碎冰爆擊／磁暴黑洞／LV.4 萬劍覺醒）迎戰二階段狂暴 Boss：
+              4 位化身擁有截然不同的專屬操作機制！善用「極限閃避」、「繞背破盾」與「Boss 破防硬直」征服每層隨機生成迷宮：
             </div>
             <div id="avatar-grid" class="avatar-grid"></div>
             <div class="launch-bar">
               <button id="btn-start-game" class="primary-cta" type="button">
-                <span>進入 5 區實驗室（30.0 秒挑戰）</span>
-                <small>動態賽博 BGM・左手浮動搖桿・時停斬痕引爆・免登入即玩</small>
+                <span>進入隨機迷宮（32.0 秒零秒挑戰）</span>
+                <small>極限閃避・繞背破盾・4 大角色專屬玩法・戰場即時檢視裝備</small>
               </button>
             </div>
           </section>
@@ -211,7 +227,7 @@
           <section id="tab-vault" class="tab-panel">
             <div id="vault-npc-banner" class="vault-npc-banner"></div>
             <div id="vault-feedback" class="status-note hidden"></div>
-            <div class="vault-subhead">⚡ 永久裝備庫（已轉化・往後每局自帶出擊・全化身共用）</div>
+            <div class="vault-subhead">⚡ 永久裝備庫（已轉化・往後每局自帶出擊・3D 角色即時穿戴外觀！）</div>
             <div id="permanent-gear-grid" class="vault-grid"></div>
             <div class="vault-subhead">❄️ 冷凍存倉區（地城冷凍帶回・消耗金幣轉化永久裝備）</div>
             <div id="frozen-gear-grid" class="vault-grid"></div>
@@ -234,6 +250,22 @@
         </div>
       </div>
 
+      <!-- In-Run Equipment & Total Stats Inspection Modal -->
+      <div id="gear-drawer-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="目前裝備與角色屬性">
+        <div class="modal-card compact-modal gear-drawer-card">
+          <div class="modal-header">
+            <div>
+              <span class="modal-kicker">EQUIPMENT &amp; BUILD・倒數已自動暫停</span>
+              <h2 class="modal-title" id="gear-drawer-title">目前穿戴裝備與戰術屬性</h2>
+            </div>
+            <button id="btn-close-gear" class="ghost-mini-btn" type="button">✕ 關閉</button>
+          </div>
+          <div id="gear-drawer-feedback" class="status-note hidden"></div>
+          <div id="gear-drawer-body" class="gear-drawer-body"></div>
+          <button id="btn-close-gear-bottom" class="primary-cta" type="button">返回戰場繼續戰鬥</button>
+        </div>
+      </div>
+
       <!-- Gear Loot Compare Modal -->
       <div id="loot-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="拾取隨機詞條裝備">
         <div class="modal-card compact-modal loot-modal-card">
@@ -241,7 +273,7 @@
           <h2 class="modal-title" id="loot-title">發現新裝備</h2>
           <div id="loot-compare-body" class="loot-compare-body"></div>
           <div class="loot-actions-stack">
-            <button id="btn-equip-loot" class="primary-cta" type="button">立即裝備換手</button>
+            <button id="btn-equip-loot" class="primary-cta" type="button">立即穿戴（3D 外觀同步）</button>
             <button id="btn-freeze-loot" class="freeze-cta" type="button">❄️ 冷凍存倉（回基地轉化永久裝備）</button>
             <button id="btn-salvage-loot" class="secondary-btn" type="button">分解換金幣</button>
           </div>
@@ -267,7 +299,7 @@
         <div class="modal-card compact-modal">
           <h2 class="modal-title">行動已暫停</h2>
           <p class="modal-desc">
-            鍵盤操作：WASD 移動、空白鍵時停／解凍爆發、Shift 衝刺（時停零冷卻）、J / K / L（或 1 / 2 / 3）施放 3 招主動技能、M 切換自動／手動瞄準。
+            操作秘訣：對著彈幕或紅圈瞬間按「衝刺」可觸發<strong>極限閃避</strong>（+1.2s 與技能刷新）；面對舉盾敵人務必<strong>繞背</strong>或用職業破盾技！鍵盤：WASD 移動、空白鍵時停、Shift 衝刺、J/K/L 放招。
           </p>
           <div class="modal-actions-stack">
             <button id="btn-resume" class="primary-cta" type="button">繼續行動</button>

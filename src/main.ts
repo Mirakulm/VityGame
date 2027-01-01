@@ -3,11 +3,11 @@ import type { User } from 'firebase/auth';
 import type { Unsubscribe } from 'firebase/firestore';
 import {
   AVATARS,
-  MAP_ZONES,
   META_UPGRADES,
   WEAPONS,
   type AvatarId,
   type GearItem,
+  type GearSlot,
   type PlayerProfile,
   type PlayerVault,
   type RunRecord,
@@ -46,6 +46,7 @@ import { soundEngine } from './audio/soundEngine';
 import {
   ZeroSecond3DEngine,
   type CutInEvent,
+  type EquipmentSnapshot,
   type HudSnapshot,
   type MinimapData,
 } from './game/ZeroSecond3DEngine';
@@ -63,6 +64,12 @@ const cutInQuote = document.getElementById('cutin-quote') as HTMLElement;
 const hudEl = document.getElementById('hud') as HTMLElement;
 const hudHeroThumb = document.getElementById('hud-hero-thumb') as HTMLImageElement;
 const hangarOverlay = document.getElementById('hangar-overlay') as HTMLElement;
+const gearDrawerModal = document.getElementById('gear-drawer-modal') as HTMLElement;
+const gearDrawerTitle = document.getElementById('gear-drawer-title') as HTMLElement;
+const gearDrawerFeedback = document.getElementById('gear-drawer-feedback') as HTMLElement;
+const gearDrawerBody = document.getElementById('gear-drawer-body') as HTMLElement;
+const btnCloseGear = document.getElementById('btn-close-gear') as HTMLButtonElement;
+const btnCloseGearBottom = document.getElementById('btn-close-gear-bottom') as HTMLButtonElement;
 const lootModal = document.getElementById('loot-modal') as HTMLElement;
 const chipModal = document.getElementById('chip-modal') as HTMLElement;
 const pauseModal = document.getElementById('pause-modal') as HTMLElement;
@@ -71,10 +78,12 @@ const gameOverModal = document.getElementById('gameover-modal') as HTMLElement;
 const hudZone = document.getElementById('hud-zone') as HTMLElement;
 const hudGold = document.getElementById('hud-gold') as HTMLElement;
 const hudKills = document.getElementById('hud-kills') as HTMLElement;
+const hudObjectivePill = document.getElementById('hud-objective-pill') as HTMLElement;
 const hudGuardRow = document.getElementById('hud-guard-row') as HTMLElement;
 const hudTimerCard = document.getElementById('hud-timer-card') as HTMLElement;
 const hudTimerLabel = document.getElementById('hud-timer-label') as HTMLElement;
 const hudTimer = document.getElementById('hud-timer') as HTMLElement;
+const btnGearDrawer = document.getElementById('btn-gear-drawer') as HTMLButtonElement;
 const hudWeaponPill = document.getElementById('hud-weapon-pill') as HTMLElement;
 const hudArmorPill = document.getElementById('hud-armor-pill') as HTMLElement;
 const hudPetPill = document.getElementById('hud-pet-pill') as HTMLElement;
@@ -87,16 +96,22 @@ const hudComboHits = document.getElementById('hud-combo-hits') as HTMLElement;
 const bossHpWrap = document.getElementById('boss-hp-wrap') as HTMLElement;
 const bossHpName = document.getElementById('boss-hp-name') as HTMLElement;
 const bossHpFill = document.getElementById('boss-hp-fill') as HTMLElement;
+const bossBreakTag = document.getElementById('boss-break-tag') as HTMLElement;
+const bossBreakFill = document.getElementById('boss-break-fill') as HTMLElement;
 const hudBanner = document.getElementById('hud-banner') as HTMLElement;
 const portalPromptWrap = document.getElementById('portal-prompt-wrap') as HTMLElement;
 const btnEnterPortal = document.getElementById('btn-enter-portal') as HTMLButtonElement;
 const minimapCanvas = document.getElementById('minimap-canvas') as HTMLCanvasElement;
 const minimapCtx = minimapCanvas.getContext('2d')!;
 
-// Portrait Two-Thumb Controls
+// Portrait Two-Thumb Controls + Class Gauge
 const joystickZone = document.getElementById('joystick-zone') as HTMLElement;
 const joyRing = document.getElementById('joy-ring') as HTMLElement;
 const joyKnob = document.getElementById('joy-knob') as HTMLElement;
+const hudClassGauge = document.getElementById('hud-class-gauge') as HTMLElement;
+const classGaugeLabel = document.getElementById('class-gauge-label') as HTMLElement;
+const classGaugePips = document.getElementById('class-gauge-pips') as HTMLElement;
+const classGaugeBonus = document.getElementById('class-gauge-bonus') as HTMLElement;
 
 const btnAimToggle = document.getElementById('btn-aim-toggle') as HTMLButtonElement;
 const btnMute = document.getElementById('btn-mute') as HTMLButtonElement;
@@ -230,7 +245,7 @@ function triggerCutInBanner(ev: CutInEvent): void {
   cutInTimerId = window.setTimeout(() => {
     cutInOverlay.classList.add('hidden');
     cutInTimerId = null;
-  }, 1180);
+  }, 880);
 }
 
 function showAuthBanner(message: string, withStandaloneLink = false): void {
@@ -258,7 +273,7 @@ function setVaultFeedback(msg: string, isError = false): void {
   vaultFeedback.classList.remove('hidden');
 }
 
-// ==================== 45° CAMERA-ALIGNED MINI-MAP RADAR ====================
+// ==================== DYNAMIC 45° PROCEDURAL DUNGEON MINI-MAP ====================
 function drawMinimap(data: MinimapData): void {
   const ctx = minimapCtx;
   const w = minimapCanvas.width;
@@ -267,40 +282,62 @@ function drawMinimap(data: MinimapData): void {
   ctx.fillStyle = 'rgba(6, 12, 24, 0.92)';
   ctx.fillRect(0, 0, w, h);
 
+  const midX = (data.bounds.minX + data.bounds.maxX) / 2;
+  const midZ = (data.bounds.minZ + data.bounds.maxZ) / 2;
+  const span = Math.max(48, data.bounds.maxX - data.bounds.minX, data.bounds.maxZ - data.bounds.minZ);
+  const scale = (w * 0.62) / span;
+
   const toRadar = (wx: number, wz: number): [number, number] => {
-    const relX = wx + 5;
-    const relZ = wz + 8;
-    const rx = (relX - relZ) * 0.7071;
-    const ry = (relX + relZ) * 0.7071;
-    return [w / 2 + rx * 0.85, h / 2 + ry * 0.85 + 3];
+    const dx = wx - midX;
+    const dz = wz - midZ;
+    const rx = (dx - dz) * 0.7071;
+    const ry = (dx + dz) * 0.7071;
+    return [w / 2 + rx * scale, h / 2 + ry * scale];
   };
 
-  for (const z of MAP_ZONES) {
-    const [cx, cy] = toRadar(z.cx, z.cz);
-    const active = data.zoneId === z.id;
+  // Draw connecting bridges (locked Boss Sanctum bridges highlight crimson-gold!)
+  for (const b of data.bridges) {
+    const [bx, by] = toRadar(b.cx, b.cz);
+    ctx.fillStyle = b.locked ? '#f43f5e' : 'rgba(148, 163, 184, 0.5)';
+    ctx.beginPath();
+    ctx.arc(bx, by, b.locked ? 2.4 : 1.7, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Draw every procedurally generated room!
+  for (const r of data.rooms) {
+    const [cx, cy] = toRadar(r.cx, r.cz);
+    const active = data.currentRoomId === r.id;
+    const s = Math.max(7, r.halfW * 1.45 * scale);
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(Math.PI / 4);
-    ctx.fillStyle = active ? `${z.accentHex}55` : 'rgba(51, 65, 85, 0.55)';
-    ctx.strokeStyle = active ? z.accentHex : 'rgba(148, 163, 184, 0.55)';
+    ctx.fillStyle = active ? `${r.accentHex}66` : 'rgba(51, 65, 85, 0.55)';
+    ctx.strokeStyle = active ? r.accentHex : r.role === 'boss' ? '#fb7185' : r.role === 'node' ? '#fb923c' : 'rgba(148, 163, 184, 0.55)';
     ctx.lineWidth = active ? 1.6 : 1;
-    const s = z.id === 'center' ? 14 : 13;
     ctx.fillRect(-s / 2, -s / 2, s, s);
     ctx.strokeRect(-s / 2, -s / 2, s, s);
     ctx.restore();
   }
 
+  // Active Security Nodes (bright amber diamonds)
+  for (const n of data.nodes) {
+    const [nx, ny] = toRadar(n.x, n.z);
+    ctx.fillStyle = '#fb923c';
+    ctx.fillRect(nx - 2.2, ny - 2.2, 4.4, 4.4);
+  }
+
   for (const c of data.chests) {
     const [cx, cy] = toRadar(c.x, c.z);
     ctx.fillStyle = c.tier === 'legendary' ? '#facc15' : c.tier === 'gold' ? '#e879f9' : '#38bdf8';
-    ctx.fillRect(cx - 1.5, cy - 1.5, 3, 3);
+    ctx.fillRect(cx - 1.3, cy - 1.3, 2.6, 2.6);
   }
 
   if (data.npcPos) {
     const [nx, ny] = toRadar(data.npcPos.x, data.npcPos.z);
     ctx.fillStyle = '#34d399';
     ctx.beginPath();
-    ctx.arc(nx, ny, 3.2, 0, Math.PI * 2);
+    ctx.arc(nx, ny, 2.9, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -308,7 +345,7 @@ function drawMinimap(data: MinimapData): void {
     const [bx, by] = toRadar(data.bossPos.x, data.bossPos.z);
     ctx.fillStyle = '#fb7185';
     ctx.beginPath();
-    ctx.arc(bx, by, 3.4, 0, Math.PI * 2);
+    ctx.arc(bx, by, 3.2, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -316,14 +353,14 @@ function drawMinimap(data: MinimapData): void {
     const [gx, gy] = toRadar(data.zeroGatePos.x, data.zeroGatePos.z);
     ctx.fillStyle = '#e879f9';
     ctx.beginPath();
-    ctx.arc(gx, gy, 3.4, 0, Math.PI * 2);
+    ctx.arc(gx, gy, 3.2, 0, Math.PI * 2);
     ctx.fill();
   }
 
   const [px, py] = toRadar(data.px, data.pz);
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
-  ctx.arc(px, py, 2.8, 0, Math.PI * 2);
+  ctx.arc(px, py, 2.6, 0, Math.PI * 2);
   ctx.fill();
   ctx.strokeStyle = '#22d3ee';
   ctx.lineWidth = 1.4;
@@ -349,7 +386,7 @@ function renderPermanentLoadoutStrip(): void {
       <strong style="color:${permW ? permW.rarityColorHex : '#94a3b8'}">${permW ? `${permW.icon} ${escapeHtml(permW.name)}` : '化身預設武器'}</strong>
     </div>
     <div class="perm-slot-pill" data-open-vault="1" style="border-color:${permA ? permA.rarityColorHex : 'rgba(148,163,184,0.3)'}">
-      <span>永久護甲</span>
+      <span>永久護甲 (3D 外觀)</span>
       <strong style="color:${permA ? permA.rarityColorHex : '#94a3b8'}">${permA ? `${permA.icon} ${escapeHtml(permA.name)}` : '尚未裝備'}</strong>
     </div>
     <div class="perm-slot-pill" data-open-vault="1" style="border-color:${permP ? permP.rarityColorHex : 'rgba(148,163,184,0.3)'}">
@@ -376,6 +413,9 @@ function renderAvatars(): void {
           <span class="avatar-role">${av.role}</span>
           <p class="avatar-desc">${av.description}</p>
         </div>
+      </div>
+      <div class="avatar-mechanic-pill">
+        <strong>★ 專屬機制「${av.classMechanicName}」</strong>：${av.classMechanicDesc}
       </div>
       <div class="avatar-skills-preview">
         <span class="mini-skill-chip">${av.skill1.icon} ${av.skill1.name}</span>
@@ -714,10 +754,25 @@ function renderHud(hud: HudSnapshot): void {
   hudTimerLabel.textContent = hud.timeStopActive ? 'TIME FROZEN' : 'REMAINING TIME';
   timeStopVignette.classList.toggle('hidden', !hud.timeStopActive);
 
-  hudZone.textContent = hud.zeroDepth > 0 ? `Z${hud.zeroDepth}・${hud.zoneShort}` : hud.zoneShort;
+  hudZone.textContent =
+    hud.zeroDepth > 0
+      ? `Z${hud.zeroDepth} ${hud.biomeName}・${hud.zoneShort}`
+      : `${hud.biomeName}・${hud.zoneShort}`;
   hudZone.classList.toggle('zero-dim', hud.zeroDepth > 0 || hud.zoneLevel >= 10);
   hudGold.textContent = `◆ ${hud.gold}`;
   hudKills.textContent = `☠ ${hud.kills}`;
+
+  // Floor objective indicator: destroy security nodes -> defeat boss -> enter warp gate
+  if (hud.nearZeroGate || (!hud.bossLocked && !hud.bossName && hud.minimap.zeroGatePos)) {
+    hudObjectivePill.textContent = '🌌 躍遷門開啟';
+    hudObjectivePill.className = 'objective-pill gate-ready';
+  } else if (hud.nodesRemaining > 0) {
+    hudObjectivePill.textContent = `🔶 節點 ${hud.nodesRemaining}/${hud.nodesTotal}`;
+    hudObjectivePill.className = 'objective-pill';
+  } else {
+    hudObjectivePill.textContent = '🔓 擊敗 BOSS';
+    hudObjectivePill.className = 'objective-pill boss-ready';
+  }
 
   hudGuardRow.innerHTML = '';
   for (let i = 0; i < hud.maxGuard; i += 1) {
@@ -782,9 +837,32 @@ function renderHud(hud: HudSnapshot): void {
   if (hud.bossName) {
     bossHpName.textContent = hud.bossName;
     bossHpFill.style.width = `${Math.round(hud.bossHpRatio * 100)}%`;
+    bossBreakFill.style.width = `${Math.round(Math.max(0, Math.min(1, hud.bossBreakRatio)) * 100)}%`;
+    bossBreakFill.classList.toggle('broken', hud.bossBroken);
+    bossBreakTag.textContent = hud.bossBroken ? '💥 破防 2×易傷' : '破防 BREAK';
     bossHpWrap.classList.remove('hidden');
   } else {
     bossHpWrap.classList.add('hidden');
+  }
+
+  // Avatar-Specific Class Gauge (Stasis Anchors / Iaido Focus / Revolver Ammo / Trojan Stacks)
+  hudClassGauge.classList.toggle('ready', hud.classGaugeReady);
+  classGaugeLabel.textContent = hud.classGaugeLabel;
+  const pipCount = Math.max(1, Math.min(6, hud.classGaugeMax));
+  const filledPips =
+    hud.classGaugeMax <= 6
+      ? Math.min(pipCount, Math.round(hud.classGaugeValue))
+      : Math.min(pipCount, Math.ceil((hud.classGaugeValue / Math.max(1, hud.classGaugeMax)) * pipCount));
+  let pipsHtml = '';
+  for (let i = 0; i < pipCount; i += 1) {
+    pipsHtml += `<span class="cg-pip${i < filledPips ? ' filled' : ''}"></span>`;
+  }
+  classGaugePips.innerHTML = pipsHtml;
+  if (hud.classBonusText) {
+    classGaugeBonus.textContent = hud.classBonusText;
+    classGaugeBonus.classList.remove('hidden');
+  } else {
+    classGaugeBonus.classList.add('hidden');
   }
 
   updateSkillButtonUi(btnSkill1, skill1CdEl, hud.skill1CdSec, hud.timeStopActive);
@@ -816,6 +894,120 @@ function renderHud(hud: HudSnapshot): void {
 
   portalPromptWrap.classList.toggle('hidden', !hud.nearZeroGate);
   drawMinimap(hud.minimap);
+}
+
+// ==================== IN-RUN EQUIPMENT & STATS DRAWER ====================
+function showGearDrawerFeedback(msg: string, isError = false): void {
+  gearDrawerFeedback.textContent = msg;
+  gearDrawerFeedback.classList.toggle('error', isError);
+  gearDrawerFeedback.classList.remove('hidden');
+}
+
+function renderGearDrawer(): void {
+  const snap: EquipmentSnapshot = engine.getEquipmentSnapshot();
+  gearDrawerTitle.textContent = `${snap.avatarName}・目前穿戴與戰術屬性`;
+
+  const slotEntries: { slot: GearSlot; label: string; item: GearItem | null }[] = [
+    { slot: 'weapon', label: '主武器', item: snap.weapon },
+    { slot: 'armor', label: '3D 可見護甲', item: snap.armor },
+    { slot: 'pet', label: '隨行戰鬥寵物', item: snap.pet },
+  ];
+
+  const renderSlotCard = (entry: { slot: GearSlot; label: string; item: GearItem | null }): string => {
+    const { slot, label, item } = entry;
+    if (!item) {
+      return `
+        <div class="drawer-gear-item">
+          <div class="drawer-gear-head">
+            <span style="color:var(--text-muted)">${label}：尚未穿戴</span>
+            <span class="chip-pill">空欄</span>
+          </div>
+          <div class="modal-desc">擊破安全節點、開啟地城寶箱或擊敗菁英即可掉落${label}，穿戴後立即反映在 3D 角色外觀上。</div>
+        </div>
+      `;
+    }
+    const affixesHtml = item.affixes.length
+      ? item.affixes.map((a) => `<span class="chip-pill">${escapeHtml(a.label)}</span>`).join('')
+      : '<span class="chip-pill">無額外詞綴</span>';
+    const permBadge = item.isPermanent
+      ? '<span class="chip-pill" style="border-color:var(--gold);color:var(--gold)">★ 永久神裝</span>'
+      : `<span class="chip-pill">戰力 ${item.powerRating}</span>`;
+    const freezeBtnHtml = item.isPermanent
+      ? ''
+      : `<button class="drawer-freeze-btn" type="button" data-freeze-slot="${slot}" ${
+          !snap.npcRescued || snap.frozenCount >= 12 ? 'disabled' : ''
+        }>${
+          !snap.npcRescued
+            ? '🔒 需先救出冷凍師・諾娃解鎖存倉'
+            : snap.frozenCount >= 12
+              ? '❄️ 冷凍倉已滿 (12/12)'
+              : `❄️ 冷凍送回基地 (${snap.frozenCount}/12)`
+        }</button>`;
+
+    return `
+      <div class="drawer-gear-item" style="border-color:${item.rarityColorHex}">
+        <div class="drawer-gear-head">
+          <span style="color:${item.rarityColorHex}">${item.icon} ${escapeHtml(item.name)}</span>
+          ${permBadge}
+        </div>
+        <div class="modal-desc">${label}・${escapeHtml(item.baseStatLabel)}</div>
+        <div class="loot-affix-list">${affixesHtml}</div>
+        ${freezeBtnHtml}
+      </div>
+    `;
+  };
+
+  const synergiesHtml = snap.activeSynergies.length
+    ? `<div class="drawer-synergy-box">
+         <strong>✦ 已啟動元素／構築聯動：</strong><br/>
+         ${snap.activeSynergies.map((s) => escapeHtml(s)).join('<br/>')}
+       </div>`
+    : '';
+
+  gearDrawerBody.innerHTML = `
+    <div class="drawer-class-box">
+      <strong>★ 化身專屬機制：${escapeHtml(snap.classMechanicName)}</strong><br/>
+      ${escapeHtml(snap.classMechanicDesc)}
+    </div>
+    <div class="drawer-stats-grid">
+      <div class="drawer-stat-cell"><span>單擊傷害</span><strong style="color:var(--cyan)">${snap.stats.effectiveDamage}</strong></div>
+      <div class="drawer-stat-cell"><span>攻擊頻率</span><strong>${escapeHtml(snap.stats.attacksPerSec)}/s</strong></div>
+      <div class="drawer-stat-cell"><span>暴擊率</span><strong style="color:var(--gold)">${snap.stats.critPct}%</strong></div>
+      <div class="drawer-stat-cell"><span>移動速度</span><strong>${escapeHtml(snap.stats.moveSpeed)}</strong></div>
+      <div class="drawer-stat-cell"><span>護盾上限</span><strong style="color:#38bdf8">${snap.stats.maxGuard} 格</strong></div>
+      <div class="drawer-stat-cell"><span>幸運掉寶</span><strong style="color:#4ade80">+${snap.stats.luckPct}%</strong></div>
+      <div class="drawer-stat-cell"><span>金幣倍率</span><strong style="color:var(--gold)">${escapeHtml(snap.stats.goldMult)}</strong></div>
+      <div class="drawer-stat-cell"><span>解凍爆發</span><strong style="color:#f472b6">+${snap.stats.unfreezeBonusPct}%</strong></div>
+    </div>
+    <div class="drawer-slot-list">
+      ${slotEntries.map(renderSlotCard).join('')}
+    </div>
+    ${synergiesHtml}
+  `;
+
+  gearDrawerBody.querySelectorAll<HTMLButtonElement>('[data-freeze-slot]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const slot = btn.dataset.freezeSlot as GearSlot;
+      const res = engine.freezeEquippedSlot(slot);
+      showGearDrawerFeedback(res.message, !res.ok);
+      renderGearDrawer();
+    });
+  });
+}
+
+function openGearDrawer(): void {
+  if (!lootModal.classList.contains('hidden') || !chipModal.classList.contains('hidden')) return;
+  engine.setPaused(true);
+  gearDrawerFeedback.classList.add('hidden');
+  renderGearDrawer();
+  gearDrawerModal.classList.remove('hidden');
+}
+
+function closeGearDrawer(): void {
+  gearDrawerModal.classList.add('hidden');
+  if (pauseModal.classList.contains('hidden')) {
+    engine.setPaused(false);
+  }
 }
 
 // ==================== LOOT / SKILL MODULE / RUN OVER MODALS ====================
@@ -920,6 +1112,7 @@ function showRunOverModal(summary: RunSummary): void {
   hudEl.classList.add('hidden');
   timeStopVignette.classList.add('hidden');
   cutInOverlay.classList.add('hidden');
+  gearDrawerModal.classList.add('hidden');
   lootModal.classList.add('hidden');
   chipModal.classList.add('hidden');
   pauseModal.classList.add('hidden');
@@ -1218,6 +1411,7 @@ function launchGameRun(): void {
   hangarOverlay.classList.add('hidden');
   gameOverModal.classList.add('hidden');
   pauseModal.classList.add('hidden');
+  gearDrawerModal.classList.add('hidden');
   lootModal.classList.add('hidden');
   chipModal.classList.add('hidden');
   hudEl.classList.remove('hidden');
@@ -1226,6 +1420,10 @@ function launchGameRun(): void {
 
 btnStartGame.addEventListener('click', launchGameRun);
 btnPlayAgain.addEventListener('click', launchGameRun);
+
+btnGearDrawer.addEventListener('click', openGearDrawer);
+btnCloseGear.addEventListener('click', closeGearDrawer);
+btnCloseGearBottom.addEventListener('click', closeGearDrawer);
 
 btnBackHangar.addEventListener('click', () => {
   gameOverModal.classList.add('hidden');
@@ -1257,6 +1455,7 @@ btnMute.addEventListener('click', () => {
 });
 
 btnPause.addEventListener('click', () => {
+  gearDrawerModal.classList.add('hidden');
   engine.setPaused(true);
   pauseModal.classList.remove('hidden');
 });
@@ -1268,6 +1467,7 @@ btnResume.addEventListener('click', () => {
 
 btnAbortRun.addEventListener('click', () => {
   pauseModal.classList.add('hidden');
+  gearDrawerModal.classList.add('hidden');
   engine.abortRun();
 });
 

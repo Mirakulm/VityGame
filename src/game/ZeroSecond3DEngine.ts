@@ -3,18 +3,18 @@ import {
   type ArmorId,
   type AvatarId,
   type AvatarSpec,
+  type BossArchetypeId,
+  type EnemyKind,
   type GearItem,
   type GearSlot,
-  type MapZoneSpec,
   type PetId,
   type PlayerProfile,
   type PlayerVault,
   type RunSummary,
   type TechChipSpec,
   type WeaponId,
-  type ZoneId,
   ARMORS,
-  MAP_ZONES,
+  BOSS_SPECS,
   PETS,
   TECH_CHIPS,
   WEAPONS,
@@ -23,16 +23,23 @@ import {
 } from '../data/gameData';
 import { soundEngine } from '../audio/soundEngine';
 import {
+  generateProceduralDungeon,
+  type ProceduralDungeonPlan,
+  type ProceduralRoom,
+  type RoomRole,
+} from './DungeonGenerator';
+import {
   type ArticulatedHeroRig,
+  type BossBarrierInstance,
   type PillarObstacle,
   type VoxelEnemyRig,
   type WalkableRect,
+  attachArmorToHeroRig,
   attachWeaponToHeroRig,
   createAegisShieldMesh,
   createBlackHoleMesh,
   createBreakableCrateMesh,
   createEnemyVoxelRig,
-  createFixedLabWorld,
   createGroundScarMesh,
   createHeroAfterimageMesh,
   createHeroVoxelRig,
@@ -42,7 +49,11 @@ import {
   createNpcCryoPod,
   createPetVoxelMesh,
   createPhantomSwordMesh,
+  createProceduralDungeonWorld,
+  createRicochetCoinMesh,
+  createSecurityNodeMesh,
   createSlashMarkMesh,
+  createStasisAnchorMesh,
   createTreasureChestMesh,
   createZeroWarpGate,
   getAnimeSlashTexture,
@@ -60,7 +71,19 @@ export interface CutInEvent {
 export interface MinimapData {
   px: number;
   pz: number;
-  zoneId: ZoneId;
+  currentRoomId: string;
+  bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
+  rooms: {
+    id: string;
+    cx: number;
+    cz: number;
+    halfW: number;
+    halfD: number;
+    role: RoomRole;
+    accentHex: string;
+  }[];
+  bridges: { cx: number; cz: number; w: number; d: number; locked: boolean }[];
+  nodes: { x: number; z: number }[];
   chests: { x: number; z: number; tier: 'silver' | 'gold' | 'legendary' }[];
   npcPos: { x: number; z: number } | null;
   bossPos: { x: number; z: number } | null;
@@ -74,15 +97,41 @@ export interface ActiveSkillBadge {
   level: number;
 }
 
+export interface EquipmentSnapshot {
+  weapon: GearItem;
+  armor: GearItem | null;
+  pet: GearItem | null;
+  npcRescued: boolean;
+  frozenCount: number;
+  avatarName: string;
+  classMechanicName: string;
+  classMechanicDesc: string;
+  stats: {
+    effectiveDamage: number;
+    attacksPerSec: string;
+    critPct: number;
+    moveSpeed: string;
+    maxGuard: number;
+    luckPct: number;
+    goldMult: string;
+    unfreezeBonusPct: number;
+  };
+  activeSynergies: string[];
+}
+
 export interface HudSnapshot {
   timeRemaining: number;
   maxTime: number;
   guard: number;
   maxGuard: number;
+  biomeName: string;
   zoneName: string;
   zoneShort: string;
   zoneLevel: number;
   zeroDepth: number;
+  nodesRemaining: number;
+  nodesTotal: number;
+  bossLocked: boolean;
   kills: number;
   gold: number;
   score: number;
@@ -99,6 +148,11 @@ export interface HudSnapshot {
   skill2CdSec: number;
   skill3CdSec: number;
   manualAim: boolean;
+  classGaugeLabel: string;
+  classGaugeValue: number;
+  classGaugeMax: number;
+  classGaugeReady: boolean;
+  classBonusText: string | null;
   equippedWeapon: GearItem;
   equippedArmor: GearItem | null;
   equippedPet: GearItem | null;
@@ -107,6 +161,8 @@ export interface HudSnapshot {
   frozenCount: number;
   bossName: string | null;
   bossHpRatio: number;
+  bossBreakRatio: number;
+  bossBroken: boolean;
   bannerText: string | null;
   nearZeroGate: boolean;
   minimap: MinimapData;
@@ -141,8 +197,9 @@ type HeroAnimKind =
 
 interface EnemyEntity {
   id: number;
-  kind: 'striker' | 'crusher' | 'sniper' | 'carrier' | 'goldbot' | 'boss';
-  zoneId: ZoneId;
+  kind: EnemyKind;
+  bossId: BossArchetypeId;
+  roomId: string;
   zoneLevel: number;
   rig: VoxelEnemyRig;
   x: number;
@@ -159,12 +216,19 @@ interface EnemyEntity {
   attackCooldown: number;
   bossPhaseIdx: number;
   bossPhase2: boolean;
+  hasFrontShield: boolean;
+  frontShieldBroken: boolean;
+  breakValue: number; // 0..100 for Boss Stagger / Break!
+  brokenTimer: number;
+  stunTimer: number;
+  trojanStacks: number; // Neon Hacker class mechanic!
   slashMarks: number;
   slashMarkMesh: THREE.Group | null;
   markCooldown: number;
   bleedStacks: number;
   bleedTimer: number;
   chillTimer: number;
+  leechTetherTimer: number;
   hitFlash: number;
   staggerTilt: number;
   scoreValue: number;
@@ -174,6 +238,26 @@ interface EnemyEntity {
   walkCycle: number;
   hpEl: HTMLDivElement;
   tagEl: HTMLDivElement;
+}
+
+interface SecurityNode3D {
+  id: number;
+  roomId: string;
+  mesh: THREE.Group;
+  x: number;
+  z: number;
+  hp: number;
+  maxHp: number;
+  destroyed: boolean;
+  labelEl: HTMLDivElement;
+  hpEl: HTMLDivElement;
+}
+
+interface StasisAnchor3D {
+  mesh: THREE.Group;
+  x: number;
+  z: number;
+  life: number;
 }
 
 interface EnemyBullet3D {
@@ -222,6 +306,9 @@ interface PlayerProjectile3D {
   homing: boolean;
   aoeRadius: number;
   color: number;
+  ignoreShield?: boolean;
+  breakPower?: number;
+  isActiveSkill?: boolean;
   label?: string;
 }
 
@@ -235,6 +322,7 @@ interface FallingStrike3D {
   radius: number;
   color: number;
   label: string;
+  isActiveSkill?: boolean;
 }
 
 interface BlackHole3D {
@@ -267,7 +355,6 @@ interface BreakableCrate3D {
 
 interface TreasureChest3D {
   id: string;
-  zoneId: ZoneId;
   zoneLevel: number;
   tier: 'silver' | 'gold' | 'legendary';
   slotBias: GearSlot | 'any';
@@ -340,6 +427,15 @@ interface FloatingTextItem {
   maxLife: number;
 }
 
+interface DamageOptions {
+  isCrit?: boolean;
+  knockback?: number;
+  label?: string;
+  ignoreShield?: boolean;
+  breakPower?: number;
+  isPassiveChip?: boolean;
+}
+
 const unitCubeGeo = new THREE.BoxGeometry(1, 1, 1);
 unitCubeGeo.userData.shared = true;
 const bulletSphereGeo = new THREE.SphereGeometry(0.32, 10, 8);
@@ -358,9 +454,12 @@ export class ZeroSecond3DEngine {
   private heroLight: THREE.PointLight;
   private aimReticle: THREE.Mesh;
 
+  private dungeonPlan: ProceduralDungeonPlan;
+  private currentRoom: ProceduralRoom;
   private worldGroup: THREE.Group | null = null;
   private walkableRects: WalkableRect[] = [];
   private obstacles: PillarObstacle[] = [];
+  private bossBarriers: BossBarrierInstance[] = [];
   private heroRig: ArticulatedHeroRig | null = null;
 
   private rafId = 0;
@@ -386,7 +485,7 @@ export class ZeroSecond3DEngine {
   private cameraZoomPunch = 0;
 
   // Spatial, movement & Procedural 3D Animation State Machine
-  private px = 3.5;
+  private px = 3.2;
   private pz = 4.2;
   private facing = -Math.PI * 0.75;
   private visualYaw = Math.PI * 1.25;
@@ -398,17 +497,26 @@ export class ZeroSecond3DEngine {
   private whirlwindTickTimer = 0;
   private shootHandToggle = false;
 
-  // Pure Time-Is-Health + Guard
+  // Pure Time-Is-Health + Guard + Perfect Dodge
   private guard = 3;
   private maxGuard = 3;
   private shieldFlashTimer = 0;
   private invulnTimer = 0;
   private dashTimer = 0;
   private dashCooldown = 0;
-  private dashMaxCooldown = 1.2;
+  private dashMaxCooldown = 1.1;
   private dashDirX = -0.707;
   private dashDirZ = -0.707;
   private afterimageTimer = 0;
+  private perfectDodgeCooldown = 0;
+
+  // 4 Distinct Class Mechanic States!
+  private stasisAnchors: StasisAnchor3D[] = []; // Chrono: up to 3 stasis nodes
+  private sakuraFocus = 0; // Sakura: 0..5 Iaido Focus stacks
+  private sakuraParryTimer = 0; // Sakura Skill 2 parry window
+  private gildedAmmo = 6; // Gilded: 6-chamber revolver cylinder
+  private gildedReloadTimer = 0;
+  private gildedOverclockTimer = 0; // Tactical reload fire-rate surge!
 
   // Combat & 3 Active Skills + Combo Rank
   private attackTimer = 0;
@@ -426,12 +534,12 @@ export class ZeroSecond3DEngine {
   private swordHitCooldowns = new Map<number, number>();
   private awakenedSwordTimer = 0;
   private blackHoleStormCounter = 0;
-  private lightningTimer = 1.2;
-  private missileTimer = 1.6;
-  private blackHoleTimer = 3.0;
-  private meteorTimer = 2.0;
-  private cryoNovaTimer = 2.2;
-  private midasLaserTimer = 2.4;
+  private lightningTimer = 1.5;
+  private missileTimer = 1.9;
+  private blackHoleTimer = 3.5;
+  private meteorTimer = 2.4;
+  private cryoNovaTimer = 2.4;
+  private midasLaserTimer = 2.6;
 
   // Manual vs Auto aim
   private manualAim = false;
@@ -448,18 +556,19 @@ export class ZeroSecond3DEngine {
   private unfreezeCharge = 0;
   private timeDamageHits = 0;
 
-  // Map & progression
-  private currentZone: MapZoneSpec = MAP_ZONES[0];
+  // Floor & progression
   private highestZoneLevelReached = 1;
   private zeroDepth = 0;
   private zoneRespawnTimer = 0;
+  private nodesTotal = 2;
+  private bossUnlocked = false;
 
   private kills = 0;
   private gold = 0;
   private score = 0;
   private level = 1;
   private xp = 0;
-  private xpNeeded = 28;
+  private xpNeeded = 30;
   private collectedChips: string[] = [];
   private chipCounts: Record<string, number> = {};
   private rerollCountThisLevel = 0;
@@ -468,6 +577,7 @@ export class ZeroSecond3DEngine {
 
   // World entities
   private enemies: EnemyEntity[] = [];
+  private securityNodes: SecurityNode3D[] = [];
   private enemyBullets: EnemyBullet3D[] = [];
   private telegraphs: DangerTelegraph[] = [];
   private playerProjectiles: PlayerProjectile3D[] = [];
@@ -497,9 +607,12 @@ export class ZeroSecond3DEngine {
     this.container = container;
     this.callbacks = callbacks;
 
+    this.dungeonPlan = generateProceduralDungeon(0);
+    this.currentRoom = this.dungeonPlan.startRoom;
+
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x050811);
-    this.scene.fog = new THREE.Fog(0x050811, 38, 86);
+    this.scene.background = new THREE.Color(this.dungeonPlan.biome.bgHex);
+    this.scene.fog = new THREE.Fog(this.dungeonPlan.biome.fogHex, 36, 84);
 
     this.camera = new THREE.PerspectiveCamera(
       33,
@@ -522,7 +635,11 @@ export class ZeroSecond3DEngine {
     this.overlayLayer.className = 'world-overlay-layer';
     container.appendChild(this.overlayLayer);
 
-    this.hemiLight = new THREE.HemisphereLight(0xcffafe, 0x1e293b, 1.42);
+    this.hemiLight = new THREE.HemisphereLight(
+      this.dungeonPlan.biome.hemiSky,
+      this.dungeonPlan.biome.hemiGround,
+      1.44
+    );
     this.scene.add(this.hemiLight);
 
     this.dirLight = new THREE.DirectionalLight(0xfffbeb, 1.55);
@@ -538,7 +655,7 @@ export class ZeroSecond3DEngine {
     this.scene.add(this.dirLight);
     this.scene.add(this.dirLight.target);
 
-    this.heroLight = new THREE.PointLight(0x22d3ee, 2.4, 16);
+    this.heroLight = new THREE.PointLight(0x22d3ee, 2.5, 16);
     this.heroLight.position.set(0, 3, 0);
     this.scene.add(this.heroLight);
 
@@ -551,10 +668,11 @@ export class ZeroSecond3DEngine {
     this.aimReticle.visible = false;
     this.scene.add(this.aimReticle);
 
-    const preview = createFixedLabWorld(0);
+    const preview = createProceduralDungeonWorld(this.dungeonPlan);
     this.worldGroup = preview.group;
     this.walkableRects = preview.walkableRects;
     this.obstacles = preview.obstacles;
+    this.bossBarriers = preview.bossBarriers;
     this.scene.add(this.worldGroup);
     this.updateCamera(0.016, true);
 
@@ -636,7 +754,7 @@ export class ZeroSecond3DEngine {
       this.manualAimWorldX = this.px + Math.cos(this.facing) * 5;
       this.manualAimWorldZ = this.pz + Math.sin(this.facing) * 5;
       this.aimReticle.position.set(this.manualAimWorldX, 0.08, this.manualAimWorldZ);
-      this.showBanner('已切換「手動瞄準」（點擊／滑鼠指向鎖定）', 1.6);
+      this.showBanner('已切換「手動瞄準」（點擊／滑鼠指向精準弱點鎖定）', 1.6);
     } else {
       this.showBanner('已切換「自動索敵」', 1.2);
     }
@@ -648,6 +766,61 @@ export class ZeroSecond3DEngine {
     this.frozenCount = vault.frozenGear.length;
   }
 
+  // ==================== IN-RUN EQUIPMENT INSPECTION & DIRECT FREEZE ====================
+  public getEquipmentSnapshot(): EquipmentSnapshot {
+    const activeSynergies: string[] = [];
+    if ((this.chipCounts.cryo_nova || 0) > 0) activeSynergies.push('❄️ 碎冰爆擊（冰緩目標受暴擊／技能觸發 1.65× 爆破）');
+    if ((this.chipCounts.black_hole || 0) > 0 && (this.chipCounts.orbital_lightning || 0) > 0) {
+      activeSynergies.push('⚡ 磁暴黑洞（黑洞吸怪同步引動紫金天雷連鎖）');
+    }
+    if ((this.chipCounts.phantom_swords || 0) >= 4) {
+      activeSynergies.push('🔥 萬劍覺醒（LV.4+ 金紅巨劍陣＋追蹤貫穿劍雨）');
+    }
+
+    const rapidSpd = 1 + (this.chipCounts.rapid_trigger || 0) * 0.1;
+    const speedVal = this.avatar.moveSpeed * (1 + this.getTotalAffix('moveSpeedPct')) * rapidSpd;
+
+    return {
+      weapon: this.equippedWeapon,
+      armor: this.equippedArmor,
+      pet: this.equippedPet,
+      npcRescued: this.npcRescued,
+      frozenCount: this.frozenCount,
+      avatarName: this.avatar.name,
+      classMechanicName: this.avatar.classMechanicName,
+      classMechanicDesc: this.avatar.classMechanicDesc,
+      stats: {
+        effectiveDamage: this.getEffectiveWeaponDamage(),
+        attacksPerSec: (1000 / this.getEffectiveAttackCooldownMs()).toFixed(1),
+        critPct: Math.round((0.16 + this.getTotalAffix('critPct')) * 100),
+        moveSpeed: speedVal.toFixed(1),
+        maxGuard: this.maxGuard,
+        luckPct: Math.round(this.getTotalLuck() * 100),
+        goldMult: `${this.getGoldMultiplier().toFixed(2)}×`,
+        unfreezeBonusPct: Math.round((this.getTotalAffix('unfreezeBurstPct') + (this.chipCounts.stop_duration || 0) * 0.4) * 100),
+      },
+      activeSynergies,
+    };
+  }
+
+  public freezeEquippedSlot(slot: GearSlot): { ok: boolean; message: string } {
+    const item = slot === 'weapon' ? this.equippedWeapon : slot === 'armor' ? this.equippedArmor : this.equippedPet;
+    if (!item) return { ok: false, message: '該欄位尚未裝備任何物品。' };
+    if (item.isPermanent) return { ok: false, message: '這件裝備已經是永久裝備囉！' };
+    if (!this.npcRescued) {
+      return { ok: false, message: '請先解救地城中的「冷凍師・諾娃」解鎖冷凍存倉！' };
+    }
+    if (this.frozenCount >= 12) {
+      return { ok: false, message: '基地冷凍倉庫已滿（12/12）！' };
+    }
+    this.frozenCount += 1;
+    this.callbacks.onGearFrozen({ ...item });
+    soundEngine.play('levelUp');
+    this.emitHud();
+    return { ok: true, message: `❄️ 已將「${item.name}」冷凍備份回基地倉庫！` };
+  }
+
+  // ==================== START RUN & PROCEDURAL FLOOR GENERATION ====================
   public startNewRun(avatarId: AvatarId, profile: PlayerProfile | null, vault: PlayerVault): void {
     this.avatar = getAvatarById(avatarId);
     this.metaLevels = {
@@ -676,17 +849,23 @@ export class ZeroSecond3DEngine {
     this.cameraZoomPunch = 0;
     this.awakenedSwordTimer = 0;
     this.blackHoleStormCounter = 0;
+    this.perfectDodgeCooldown = 0;
+    this.sakuraFocus = 0;
+    this.sakuraParryTimer = 0;
+    this.gildedAmmo = 6;
+    this.gildedReloadTimer = 0;
+    this.gildedOverclockTimer = 0;
     this.invulnTimer = 0.9;
     this.dashTimer = 0;
     this.dashCooldown = 0;
-    this.dashMaxCooldown = this.avatar.id === 'sakura' ? 0.95 : 1.18;
+    this.dashMaxCooldown = this.avatar.id === 'sakura' ? 0.9 : 1.12;
     this.skill1Cd = 0;
     this.skill2Cd = 0;
     this.skill3Cd = 0;
     this.heroAnim = 'none';
     this.heroAnimTimer = 0;
 
-    this.maxTime = 30.0 + this.metaLevels.maxTimeLevel * 2.0;
+    this.maxTime = 32.0 + this.metaLevels.maxTimeLevel * 2.0;
     this.timeRemaining = this.maxTime;
     this.timeStopActive = false;
     this.timeStopGauge = 100;
@@ -700,7 +879,7 @@ export class ZeroSecond3DEngine {
     this.score = 0;
     this.level = 1;
     this.xp = 0;
-    this.xpNeeded = 28;
+    this.xpNeeded = 30;
     this.comboCount = 0;
     this.maxCombo = 0;
     this.comboResetTimer = 0;
@@ -714,7 +893,9 @@ export class ZeroSecond3DEngine {
     this.heroRig = createHeroVoxelRig(
       this.avatar.id,
       this.equippedWeapon.itemId as WeaponId,
-      this.equippedPet ? (this.equippedPet.itemId as PetId) : null
+      this.equippedPet ? (this.equippedPet.itemId as PetId) : null,
+      this.equippedArmor ? (this.equippedArmor.itemId as ArmorId) : null,
+      this.equippedArmor ? this.equippedArmor.rarityColorNum : 0x38bdf8
     );
     this.scene.add(this.heroRig.root);
     this.heroLight.color.setHex(this.avatar.accentColor);
@@ -727,34 +908,50 @@ export class ZeroSecond3DEngine {
     soundEngine.setTimeStopAudio(false);
     soundEngine.setBossMusic(false);
 
-    this.loadFixedWorldLayer(0);
-    this.showBanner(`v6.0 時停預留斬痕＋3 大元素融合・出擊！`, 2.2);
+    this.loadProceduralFloor(0);
+    this.showBanner(
+      `🎲 隨機迷宮「${this.dungeonPlan.biome.name}」生成！先破壞 2 座防禦節點解鎖【${this.dungeonPlan.bossSpec.name}】`,
+      3.0
+    );
     this.emitHud();
   }
 
-  private loadFixedWorldLayer(depth: number): void {
+  private getTimeHardCap(): number {
+    return 62.0 + this.metaLevels.maxTimeLevel * 2.5;
+  }
+
+  private addTime(sec: number): void {
+    this.timeRemaining = Math.min(this.getTimeHardCap(), this.timeRemaining + sec);
+  }
+
+  private loadProceduralFloor(depth: number): void {
     this.clearWorldEntities();
     this.zeroDepth = depth;
     this.timeStopActive = false;
     this.unfreezeCharge = 0;
+    this.bossUnlocked = false;
     soundEngine.setTimeStopAudio(false);
-    this.applyChronoLighting(false);
+
+    // Generate brand-new randomized dungeon topology, biome, enemy mix & rotating Boss!
+    this.dungeonPlan = generateProceduralDungeon(depth);
+    this.currentRoom = this.dungeonPlan.startRoom;
 
     if (this.worldGroup) {
       this.scene.remove(this.worldGroup);
       this.disposeObject3D(this.worldGroup);
     }
-    const built = createFixedLabWorld(depth);
+    const built = createProceduralDungeonWorld(this.dungeonPlan);
     this.worldGroup = built.group;
     this.walkableRects = built.walkableRects;
     this.obstacles = built.obstacles;
+    this.bossBarriers = built.bossBarriers;
     this.scene.add(this.worldGroup);
+    this.applyChronoLighting(false);
 
-    this.px = 3.2;
-    this.pz = 4.2;
+    this.px = this.dungeonPlan.startRoom.cx + 3.2;
+    this.pz = this.dungeonPlan.startRoom.cz + 4.2;
     this.facing = -Math.PI * 0.75;
     this.visualYaw = Math.PI / 2 - this.facing;
-    this.currentZone = MAP_ZONES[0];
     this.invulnTimer = 1.0;
     if (this.heroRig) {
       this.heroRig.root.position.set(this.px, 0, this.pz);
@@ -762,94 +959,147 @@ export class ZeroSecond3DEngine {
     }
     this.updateCamera(0.016, true);
 
-    this.populateAllZones();
-    this.spawnFixedChests();
-    this.spawnBreakableCrates();
-    if (!this.npcRescued) this.spawnNpcCryoPod();
-  }
+    // Populate procedural rooms: enemies, security nodes, chests, crates, NPC Nova
+    this.nodesTotal = 0;
+    for (const room of this.dungeonPlan.rooms) {
+      for (const sp of room.spawns) {
+        this.spawnEnemyInRoom(sp.kind, room.id, room.zoneLevel, sp.x, sp.z);
+      }
+      for (const ch of room.chests) {
+        const mesh = createTreasureChestMesh(ch.tier);
+        mesh.position.set(ch.x, 0, ch.z);
+        this.scene.add(mesh);
+        const labelEl = document.createElement('div');
+        labelEl.className = `world-loot-tag chest-${ch.tier}`;
+        labelEl.textContent = ch.label;
+        this.overlayLayer.appendChild(labelEl);
+        this.chests.push({
+          id: ch.id,
+          zoneLevel: room.zoneLevel,
+          tier: ch.tier,
+          slotBias: ch.slotBias,
+          mesh,
+          x: ch.x,
+          z: ch.z,
+          opened: false,
+          labelEl,
+        });
+      }
+      for (const cr of room.crates) {
+        const mesh = createBreakableCrateMesh();
+        mesh.position.set(cr.x, 0, cr.z);
+        this.scene.add(mesh);
+        this.crates.push({ mesh, x: cr.x, z: cr.z, hp: 2 });
+      }
+      if (room.nodePos) {
+        this.spawnSecurityNode(room.id, room.nodePos.x, room.nodePos.z, room.zoneLevel);
+        this.nodesTotal += 1;
+      }
+    }
 
-  private populateAllZones(): void {
-    // Zone 1: LV.1 Center
-    this.spawnEnemyInZone('striker', 'center', 1, -4.5, -2.5);
-    this.spawnEnemyInZone('striker', 'center', 1, 1.5, -5.0);
-    this.spawnEnemyInZone('striker', 'center', 1, -5.2, 3.2);
-    this.spawnEnemyInZone('sniper', 'center', 1, 5.5, -4.2);
-
-    // Zone 2: LV.3 West Armory
-    this.spawnEnemyInZone('striker', 'west', 3, -21, 3.5);
-    this.spawnEnemyInZone('sniper', 'west', 3, -27, -3.5);
-    this.spawnEnemyInZone('crusher', 'west', 3, -24, 1.2);
-    this.spawnEnemyInZone('striker', 'west', 3, -28, 4.5);
-
-    // Zone 3: LV.5 North Reactor
-    this.spawnEnemyInZone('sniper', 'north', 5, -4.2, -21);
-    this.spawnEnemyInZone('sniper', 'north', 5, 4.5, -22);
-    this.spawnEnemyInZone('carrier', 'north', 5, 0, -27);
-    this.spawnEnemyInZone('crusher', 'north', 5, -2.5, -25);
-
-    // Zone 4: LV.7 East Gold Vault
-    this.spawnEnemyInZone('goldbot', 'east', 7, 22, -4.2);
-    this.spawnEnemyInZone('goldbot', 'east', 7, 27, 4.0);
-    this.spawnEnemyInZone('carrier', 'east', 7, 25, 0.5);
-    this.spawnEnemyInZone('crusher', 'east', 7, 20, 3.0);
-
-    // Zone 5: LV.10 Boss Hall
-    this.spawnEnemyInZone('boss', 'boss', 10, -24, -25);
-    this.spawnEnemyInZone('sniper', 'boss', 10, -29, -20);
-    this.spawnEnemyInZone('sniper', 'boss', 10, -19, -28);
-  }
-
-  private spawnBreakableCrates(): void {
-    const spots = [
-      { x: 6.8, z: 6.8 },
-      { x: -7.2, z: 6.5 },
-      { x: -29.5, z: -6.5 },
-      { x: 6.5, z: -18.5 },
-      { x: 18.5, z: -6.5 },
-      { x: -18.2, z: -19.0 },
-    ];
-    for (const s of spots) {
-      const mesh = createBreakableCrateMesh();
-      mesh.position.set(s.x, 0, s.z);
-      this.scene.add(mesh);
-      this.crates.push({ mesh, x: s.x, z: s.z, hp: 2 });
+    if (this.nodesTotal === 0) this.unlockBossSanctum();
+    if (!this.npcRescued) {
+      const nr = this.dungeonPlan.npcRoom;
+      this.spawnNpcCryoPod(nr.cx + 4.4, nr.cz + 4.4);
     }
   }
 
-  private spawnFixedChests(): void {
-    const defs: {
-      id: string;
-      zoneId: ZoneId;
-      zoneLevel: number;
-      tier: 'silver' | 'gold' | 'legendary';
-      slotBias: GearSlot | 'any';
-      x: number;
-      z: number;
-      label: string;
-    }[] = [
-      { id: 'c_lv1', zoneId: 'center', zoneLevel: 1, tier: 'silver', slotBias: 'weapon', x: -7.5, z: -7.2, label: '📦 LV.1 武器箱' },
-      { id: 'c_lv3_w', zoneId: 'west', zoneLevel: 3, tier: 'gold', slotBias: 'weapon', x: -30.5, z: 6.2, label: '🗡️ LV.3 軍械金箱' },
-      { id: 'c_lv3_a', zoneId: 'west', zoneLevel: 3, tier: 'silver', slotBias: 'armor', x: -17.5, z: -6.8, label: '🛡️ LV.3 防護箱' },
-      { id: 'c_lv5_a', zoneId: 'north', zoneLevel: 5, tier: 'gold', slotBias: 'armor', x: 6.8, z: -30.2, label: '🛡️ LV.5 核心裝甲箱' },
-      { id: 'c_lv5_p', zoneId: 'north', zoneLevel: 5, tier: 'gold', slotBias: 'pet', x: -6.5, z: -30.0, label: '🤖 LV.5 浮游寵物箱' },
-      { id: 'c_lv7_1', zoneId: 'east', zoneLevel: 7, tier: 'legendary', slotBias: 'weapon', x: 30.2, z: -6.4, label: '👑 LV.7 傳說神兵箱' },
-      { id: 'c_lv7_2', zoneId: 'east', zoneLevel: 7, tier: 'legendary', slotBias: 'pet', x: 30.0, z: 6.2, label: '👑 LV.7 傳說寵物金箱' },
-    ];
-    for (const d of defs) {
-      const mesh = createTreasureChestMesh(d.tier);
-      mesh.position.set(d.x, 0, d.z);
-      this.scene.add(mesh);
-      const labelEl = document.createElement('div');
-      labelEl.className = `world-loot-tag chest-${d.tier}`;
-      labelEl.textContent = d.label;
-      this.overlayLayer.appendChild(labelEl);
-      this.chests.push({ ...d, mesh, opened: false, labelEl });
+  private spawnSecurityNode(roomId: string, x: number, z: number, zoneLevel: number): void {
+    const mesh = createSecurityNodeMesh(0xfb923c);
+    mesh.position.set(x, 0, z);
+    this.scene.add(mesh);
+
+    const maxHp = Math.round(280 * (1 + (zoneLevel - 1) * 0.28) * Math.pow(1.32, this.zeroDepth));
+    const labelEl = document.createElement('div');
+    labelEl.className = 'world-node-tag';
+    labelEl.textContent = '🔶 防禦節點（破壞解鎖 BOSS 房）';
+    this.overlayLayer.appendChild(labelEl);
+
+    const hpEl = document.createElement('div');
+    hpEl.className = 'enemy-hp-mini node-hp';
+    hpEl.innerHTML = '<div class="enemy-hp-fill"></div>';
+    this.overlayLayer.appendChild(hpEl);
+
+    this.securityNodes.push({
+      id: this.nextEntityId++,
+      roomId,
+      mesh,
+      x,
+      z,
+      hp: maxHp,
+      maxHp,
+      destroyed: false,
+      labelEl,
+      hpEl,
+    });
+  }
+
+  private damageSecurityNodesInRadius(x: number, z: number, radius: number, damage: number): void {
+    for (const node of this.securityNodes) {
+      if (node.destroyed) continue;
+      if (Math.hypot(node.x - x, node.z - z) <= radius + 1.35) {
+        node.hp -= damage;
+        soundEngine.play('hit', 1.15);
+        this.spawnFloatingText(node.x, 2.6, node.z, `節點 -${(damage * 10).toLocaleString()}`, '#fb923c', 'crit');
+        if (node.hp <= 0) {
+          this.destroySecurityNode(node);
+        }
+      }
     }
   }
 
-  private spawnNpcCryoPod(): void {
-    const x = -20.5;
-    const z = -6.2;
+  private destroySecurityNode(node: SecurityNode3D): void {
+    if (node.destroyed) return;
+    node.destroyed = true;
+    soundEngine.play('revive');
+    this.scene.remove(node.mesh);
+    this.disposeObject3D(node.mesh);
+    node.labelEl.remove();
+    node.hpEl.remove();
+
+    this.spawnRingFx(node.x, node.z, 0xfb923c, 7.5, 0.5);
+    this.spawnGroundScar(node.x, node.z, 0xfb923c, 4.0);
+    this.triggerShake(0.24, 0.34);
+
+    const timeGain = 6.5 * this.getTimeBonusMultiplier();
+    this.addTime(timeGain);
+    this.guard = Math.min(this.maxGuard, this.guard + 1);
+    this.spawnPickup(node.x + 0.5, node.z, 'gold', Math.round(45 * this.getGoldMultiplier()));
+    this.spawnPickup(node.x - 0.5, node.z, 'xp', 55);
+    this.spawnFloatingText(node.x, 3.0, node.z, `節點瓦解 +${timeGain.toFixed(1)}s!`, '#34d399', 'time');
+
+    // Drop a guaranteed Rare+ gear item!
+    const slot = (['weapon', 'armor', 'pet'] as GearSlot[])[Math.floor(Math.random() * 3)];
+    this.spawnGroundGearLoot(
+      node.x,
+      node.z,
+      rollGearLoot(slot, null, this.currentRoom.zoneLevel + 1, this.zeroDepth, this.getTotalLuck(), 'rare')
+    );
+
+    const left = this.securityNodes.filter((n) => !n.destroyed).length;
+    if (left === 0) {
+      this.unlockBossSanctum();
+    } else {
+      this.showBanner(`🔶 防禦節點已破壞！剩餘 ${left} 座節點即可解封 BOSS 聖殿！`, 2.6);
+    }
+    this.emitHud();
+  }
+
+  private unlockBossSanctum(): void {
+    if (this.bossUnlocked) return;
+    this.bossUnlocked = true;
+    for (const br of this.bossBarriers) {
+      this.worldGroup?.remove(br.mesh);
+      this.disposeObject3D(br.mesh);
+      const oIdx = this.obstacles.indexOf(br.obstacle);
+      if (oIdx !== -1) this.obstacles.splice(oIdx, 1);
+    }
+    this.bossBarriers = [];
+    soundEngine.play('boss');
+    this.showBanner(`🔓 能量封鎖已解除！沿紅色箭頭前往挑戰【${this.dungeonPlan.bossSpec.name}】！`, 3.2);
+  }
+
+  private spawnNpcCryoPod(x: number, z: number): void {
     const mesh = createNpcCryoPod();
     mesh.position.set(x, 0, z);
     this.scene.add(mesh);
@@ -862,8 +1112,9 @@ export class ZeroSecond3DEngine {
 
   private spawnZeroWarpGate(): void {
     if (this.zeroGate) return;
-    const x = -24;
-    const z = -31.8;
+    const br = this.dungeonPlan.bossRoom;
+    const x = br.cx;
+    const z = br.cz - br.halfD + 2.4;
     const mesh = createZeroWarpGate();
     mesh.position.set(x, 0, z);
     this.scene.add(mesh);
@@ -871,7 +1122,7 @@ export class ZeroSecond3DEngine {
     labelEl.type = 'button';
     labelEl.className = 'world-portal-tag';
     labelEl.style.borderColor = '#e879f9';
-    labelEl.innerHTML = `<span style="color:#e879f9">🌌 ZERO 次元第 ${this.zeroDepth + 1} 層</span><small>高階掉寶率 UP・全寶箱重置</small>`;
+    labelEl.innerHTML = `<span style="color:#e879f9">🌌 躍遷 ZERO 第 ${this.zeroDepth + 1} 層</span><small>全新隨機迷宮・新場景與輪換 BOSS</small>`;
     labelEl.addEventListener('click', () => this.enterZeroNextLayer());
     this.overlayLayer.appendChild(labelEl);
     this.zeroGate = { mesh, x, z: z + 1.4, labelEl };
@@ -886,10 +1137,13 @@ export class ZeroSecond3DEngine {
     if (!this.isPlaying || this.modalLock || !this.zeroGate) return;
     soundEngine.play('portal');
     const nextDepth = this.zeroDepth + 1;
-    this.timeRemaining = Math.min(99.9, this.timeRemaining + 12.0);
-    this.loadFixedWorldLayer(nextDepth);
+    this.addTime(14.0);
+    this.loadProceduralFloor(nextDepth);
     this.rebuildOrbitModules();
-    this.showBanner(`🌌 晉升 ZERO 次元第 ${nextDepth} 層！全寶箱重置 (+12.0s)`, 2.6);
+    this.showBanner(
+      `🌌 ZERO 第 ${nextDepth} 層「${this.dungeonPlan.biome.name}」｜BOSS：${this.dungeonPlan.bossSpec.name}`,
+      3.0
+    );
     this.emitHud();
   }
 
@@ -910,7 +1164,7 @@ export class ZeroSecond3DEngine {
     this.heroAnimDuration = duration;
   }
 
-  // ==================== TIME STOP & UNFREEZE BURST ====================
+  // ==================== TIME STOP, STASIS ANCHORS & UNFREEZE BURST ====================
   public toggleTimeStop(): void {
     if (!this.isPlaying || this.isPaused || this.modalLock) return;
     if (this.timeStopActive) this.endTimeStop();
@@ -924,7 +1178,7 @@ export class ZeroSecond3DEngine {
     soundEngine.play('timeStop');
     soundEngine.setTimeStopAudio(true);
     this.applyChronoLighting(true);
-    this.spawnRingFx(this.px, this.pz, 0xfacc15, 16, 0.48);
+    this.spawnRingFx(this.px, this.pz, 0xfacc15, 14, 0.44);
 
     for (const e of this.enemies) {
       e.rig.backstabArc.visible = true;
@@ -937,7 +1191,11 @@ export class ZeroSecond3DEngine {
     for (const b of this.enemyBullets) {
       (b.mesh.material as THREE.MeshBasicMaterial).color.setHex(0x7dd3fc);
     }
-    this.showBanner('⏸ TIME FROZEN — 零耗衝刺穿梭敵群刻下「時停斬痕」，解除瞬間同步引爆！', 2.0);
+    const hint =
+      this.avatar.id === 'chrono'
+        ? '⏸ TIME FROZEN — 衝刺布下「靜止奇點」，解凍反噬全場彈幕！'
+        : '⏸ TIME FROZEN — 零耗繞背刻「時停斬痕」破盾，解凍同步引爆！';
+    this.showBanner(hint, 2.0);
     this.emitHud();
   }
 
@@ -949,7 +1207,7 @@ export class ZeroSecond3DEngine {
     this.applyChronoLighting(false);
 
     for (const e of this.enemies) {
-      e.rig.backstabArc.visible = false;
+      e.rig.backstabArc.visible = e.hasFrontShield && !e.frontShieldBroken;
       e.rig.materials.forEach((m, idx) => {
         m.color.setHex(e.rig.baseColors[idx]);
         m.emissive.setHex(e.bossPhase2 ? 0xe11d48 : 0x000000);
@@ -960,7 +1218,6 @@ export class ZeroSecond3DEngine {
       (b.mesh.material as THREE.MeshBasicMaterial).color.setHex(0xfb7185);
     }
 
-    // Spawn Chrono Clone on Unfreeze if player owns Chrono Clone skill!
     if ((this.chipCounts.chrono_clone || 0) > 0) {
       this.spawnPhantomClone(this.px, this.pz);
     }
@@ -973,16 +1230,15 @@ export class ZeroSecond3DEngine {
       quote: this.avatar.cutInQuote,
     });
 
-    // Capture burst scaling before unfreezeCharge resets so delayed slash marks scale too!
     const chargeMult = 1 + (this.unfreezeCharge / 100) * 0.85;
     const stopChip = this.chipCounts.stop_duration || 0;
     const gearBurstBonus = this.getTotalAffix('unfreezeBurstPct');
-    const burstScale = chargeMult * (1 + stopChip * 0.4 + gearBurstBonus);
+    const burstScale = chargeMult * (1 + stopChip * 0.35 + gearBurstBonus);
     const baseDmg = this.getEffectiveWeaponDamage();
 
-    this.executeAvatarUnfreezeBurst();
+    this.executeAvatarUnfreezeBurst(burstScale, baseDmg);
 
-    // Detonate all Time-Stop Delayed Slash Marks simultaneously!
+    // Detonate all Time-Stop Delayed Slash Marks simultaneously (pierces shields + builds heavy Boss Break!)
     let detonatedAny = false;
     for (const e of [...this.enemies]) {
       if (e.slashMarks > 0) {
@@ -995,114 +1251,164 @@ export class ZeroSecond3DEngine {
         }
         if (e.hp > 0) {
           detonatedAny = true;
-          const detDmg = Math.round(baseDmg * 1.45 * marks * burstScale);
+          const detDmg = Math.round(baseDmg * 1.55 * marks * burstScale);
           const ang = Math.atan2(e.z - this.pz, e.x - this.px);
-          this.spawnAnimeSlashFx(e.x, e.z, ang, this.avatar.accentColor, 5.2 + marks * 0.7);
-          this.spawnGroundScar(e.x, e.z, this.avatar.accentColor, 2.0 + marks * 0.35);
-          this.damageEnemy(e, detDmg, true, 3.4, `斬痕引爆 ×${marks}!`);
+          this.spawnAnimeSlashFx(e.x, e.z, ang, this.avatar.accentColor, 5.0 + marks * 0.65);
+          this.spawnGroundScar(e.x, e.z, this.avatar.accentColor, 2.0 + marks * 0.3);
+          this.damageEnemy(e, detDmg, {
+            isCrit: true,
+            knockback: 3.4,
+            label: `斬痕引爆 ×${marks}!`,
+            ignoreShield: true,
+            breakPower: 12 * marks,
+          });
         }
       }
     }
     if (detonatedAny) {
       soundEngine.play('slash', 1.35);
-      this.cameraZoomPunch = Math.max(this.cameraZoomPunch, 0.28);
+      this.cameraZoomPunch = Math.max(this.cameraZoomPunch, 0.24);
     }
 
     this.unfreezeCharge = 0;
     this.emitHud();
   }
 
-  private executeAvatarUnfreezeBurst(): void {
+  private reflectBulletsIntoCounterBolts(cx: number, cz: number, radius: number, damage: number): number {
+    let reflected = 0;
+    for (let i = this.enemyBullets.length - 1; i >= 0; i -= 1) {
+      const b = this.enemyBullets[i];
+      if (Math.hypot(b.x - cx, b.z - cz) <= radius) {
+        reflected += 1;
+        const t = this.findNearestEnemy(b.x, b.z, 18);
+        const ang = t ? Math.atan2(t.z - b.z, t.x - b.x) : Math.atan2(-b.vz, -b.vx);
+        this.spawnPlayerBulletAt(b.x, b.z, ang, damage, 26, 0x22d3ee, true, false, true, 0, true, 8, '彈幕反噬!');
+        this.scene.remove(b.mesh);
+        this.disposeObject3D(b.mesh);
+        this.enemyBullets.splice(i, 1);
+      }
+    }
+    return reflected;
+  }
+
+  private executeAvatarUnfreezeBurst(burstScale: number, baseDmg: number): void {
     soundEngine.play('heavySlam');
-    this.cameraZoomPunch = Math.max(this.cameraZoomPunch, 0.26);
-    this.spawnGroundScar(this.px, this.pz, this.avatar.accentColor, 4.4);
-    const chargeMult = 1 + (this.unfreezeCharge / 100) * 0.85;
-    const stopChip = this.chipCounts.stop_duration || 0;
-    const gearBurstBonus = this.getTotalAffix('unfreezeBurstPct');
-    const burstScale = chargeMult * (1 + stopChip * 0.4 + gearBurstBonus);
-    const baseDmg = this.getEffectiveWeaponDamage();
+    this.cameraZoomPunch = Math.max(this.cameraZoomPunch, 0.22);
+    this.spawnGroundScar(this.px, this.pz, this.avatar.accentColor, 4.0);
 
     const nearest = this.findNearestEnemy(this.px, this.pz, 14);
     if (nearest) this.facing = Math.atan2(nearest.z - this.pz, nearest.x - this.px);
 
-    if (this.avatar.id === 'sakura') {
-      this.playHeroAnim('iaido', 0.48);
-      const range = 7.8;
-      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, 0xf472b6, range * 1.95);
-      this.spawnAnimeSlashFx(this.px, this.pz, this.facing + 0.35, 0xfacc15, range * 1.65);
-      this.spawnRingFx(this.px, this.pz, 0xf472b6, range * 0.85, 0.38);
+    if (this.avatar.id === 'chrono') {
+      // Chrono Class Signature: Detonate all Stasis Anchors + Reflect ALL nearby frozen bullets back at enemies!
+      this.playHeroAnim('leap_slam', 0.5);
+      const range = 8.6;
+      this.spawnRingFx(this.px, this.pz, 0x22d3ee, range, 0.42);
+      const reflected = this.reflectBulletsIntoCounterBolts(this.px, this.pz, range + 3.5, Math.round(baseDmg * 1.45 * burstScale));
+      this.clearTelegraphsInRadius(this.px, this.pz, range + 1.5);
+      this.damageCratesInRadius(this.px, this.pz, range);
+      this.damageSecurityNodesInRadius(this.px, this.pz, range, Math.round(baseDmg * 3.0 * burstScale));
+
+      // Detonate placed Stasis Anchors
+      for (const anchor of this.stasisAnchors) {
+        this.spawnRingFx(anchor.x, anchor.z, 0x22d3ee, 6.2, 0.36);
+        this.spawnGroundScar(anchor.x, anchor.z, 0x22d3ee, 3.0);
+        this.reflectBulletsIntoCounterBolts(anchor.x, anchor.z, 7.0, Math.round(baseDmg * 1.55 * burstScale));
+        for (const e of [...this.enemies]) {
+          if (Math.hypot(e.x - anchor.x, e.z - anchor.z) <= 6.2 + e.radius) {
+            this.damageEnemy(e, Math.round(baseDmg * 2.4 * burstScale), {
+              isCrit: true,
+              knockback: 2.0,
+              label: '奇點爆裂!',
+              ignoreShield: true,
+              breakPower: 22,
+            });
+          }
+        }
+        this.scene.remove(anchor.mesh);
+        this.disposeObject3D(anchor.mesh);
+      }
+      this.stasisAnchors = [];
+
+      for (const e of [...this.enemies]) {
+        const dist = Math.hypot(e.x - this.px, e.z - this.pz);
+        if (dist <= range + e.radius) {
+          this.damageEnemy(e, Math.round(baseDmg * 2.8 * burstScale), {
+            isCrit: true,
+            knockback: 2.4,
+            label: reflected > 0 ? `奇點反噬 (${reflected}彈)!` : '奇點裂破!',
+            ignoreShield: true,
+            breakPower: 28,
+          });
+        }
+      }
+    } else if (this.avatar.id === 'sakura') {
+      // Sakura Class Signature: Consumes Iaido Focus (0..5) for Armor-Piercing Backstab Execution!
+      this.playHeroAnim('iaido', 0.46);
+      const focusMult = 1 + this.sakuraFocus * 0.3;
+      const usedFocus = this.sakuraFocus;
+      this.sakuraFocus = 0;
+      const range = 8.0;
+      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, 0xf472b6, range * 1.75);
+      this.spawnRingFx(this.px, this.pz, 0xf472b6, range * 0.85, 0.36);
       this.clearEnemyBulletsInRadius(this.px, this.pz, range * 0.9);
       this.damageCratesInRadius(this.px, this.pz, range);
+      this.damageSecurityNodesInRadius(this.px, this.pz, range, Math.round(baseDmg * 3.4 * burstScale * focusMult));
       for (const e of [...this.enemies]) {
         if (Math.hypot(e.x - this.px, e.z - this.pz) <= range + e.radius) {
           const isBackstab = this.isBehindEnemy(e);
           e.bleedStacks = Math.min(25, e.bleedStacks + (isBackstab ? 6 : 3));
           const bleedDetonate = Math.round(e.bleedStacks * baseDmg * 0.55);
           e.bleedStacks = 0;
-          const totalDmg = Math.round(baseDmg * 3.2 * burstScale * (isBackstab ? 1.75 : 1.0) + bleedDetonate);
-          this.damageEnemy(e, totalDmg, true, 4.8, isBackstab ? `背擊拔刀 ${(totalDmg * 12).toLocaleString()}!` : '居合拔刀!');
+          const totalDmg = Math.round(baseDmg * 3.2 * burstScale * focusMult * (isBackstab ? 1.85 : 1.0) + bleedDetonate);
+          this.damageEnemy(e, totalDmg, {
+            isCrit: true,
+            knockback: 4.5,
+            label: isBackstab ? `極・背擊拔刀 (${usedFocus}層)!` : `櫻吹雪拔刀!`,
+            ignoreShield: true,
+            breakPower: 25 + usedFocus * 6,
+          });
         }
       }
-    } else if (this.avatar.id === 'chrono') {
-      this.playHeroAnim('leap_slam', 0.52);
-      const range = 8.6;
-      this.spawnRingFx(this.px, this.pz, 0x22d3ee, range, 0.45);
-      this.spawnRingFx(this.px, this.pz, 0xfacc15, range * 0.72, 0.35);
-      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, 0x22d3ee, range * 1.45);
-      this.clearEnemyBulletsInRadius(this.px, this.pz, range + 2.0);
-      this.clearTelegraphsInRadius(this.px, this.pz, range + 1.5);
-      this.damageCratesInRadius(this.px, this.pz, range);
-      for (const e of [...this.enemies]) {
-        const dist = Math.hypot(e.x - this.px, e.z - this.pz);
-        if (dist <= range + e.radius) {
-          if (dist > 2.2) {
-            const pull = Math.atan2(this.pz - e.z, this.px - e.x);
-            const moved = this.stepWithCollisions(e.x, e.z, Math.cos(pull) * 2.5, Math.sin(pull) * 2.5);
-            e.x = moved.x;
-            e.z = moved.z;
-          }
-          this.damageEnemy(e, Math.round(baseDmg * 3.1 * burstScale), true, 2.5, '奇點裂破!');
-        }
-      }
+      if (usedFocus >= 3) this.dashCooldown = 0;
     } else if (this.avatar.id === 'gilded') {
-      this.playHeroAnim('whirlwind', 0.55);
+      // Gilded Class Signature: Tosses 3 Golden Coins -> Ricochets Armor-Piercing Lasers + Instant Full Reload!
+      this.playHeroAnim('whirlwind', 0.5);
+      this.gildedAmmo = 6;
+      this.gildedOverclockTimer = 3.0;
       this.clearEnemyBulletsInRadius(this.px, this.pz, 6.2);
-      this.spawnRingFx(this.px, this.pz, 0xfacc15, 7.5, 0.4);
-      const dmgBullet = Math.round(baseDmg * 1.7 * burstScale);
-      for (let i = 0; i < 12; i += 1) {
-        const a = this.facing + ((i - 5.5) / 12) * Math.PI * 1.65;
-        this.spawnPlayerBullet(a, dmgBullet, 24, 0xfacc15, true, false, true, 0);
-      }
-      const targets = [...this.enemies]
-        .filter((e) => Math.hypot(e.x - this.px, e.z - this.pz) <= 12)
-        .sort((a, b) => Math.hypot(a.x - this.px, a.z - this.pz) - Math.hypot(b.x - this.px, b.z - this.pz))
-        .slice(0, 4);
-      for (const t of targets) {
-        this.spawnSkyBeam(t.x, t.z, 0xfacc15, 1.0);
-        this.damageEnemy(t, Math.round(baseDmg * 2.8 * burstScale), true, 3.0, '黃金軌道砲!');
-        this.spawnPickup(t.x + 0.4, t.z, 'gold', Math.round(14 * this.getGoldMultiplier()));
-      }
+      this.spawnRingFx(this.px, this.pz, 0xfacc15, 7.2, 0.38);
+      this.damageSecurityNodesInRadius(this.px, this.pz, 10, Math.round(baseDmg * 3.0 * burstScale));
+      this.fireRicochetCoinSalvo(3, Math.round(baseDmg * 2.75 * burstScale));
     } else {
-      this.playHeroAnim('cast_overdrive', 0.5);
-      const range = 10.2;
-      this.clearEnemyBulletsInRadius(this.px, this.pz, 7.0);
-      this.spawnRingFx(this.px, this.pz, 0x34d399, range, 0.45);
+      // Hacker Class Signature: ROOT Overdrive Detonates EVERY Trojan Virus Stack across the room!
+      this.playHeroAnim('cast_overdrive', 0.48);
+      const range = 12.0;
+      this.clearEnemyBulletsInRadius(this.px, this.pz, 7.5);
+      this.spawnRingFx(this.px, this.pz, 0x34d399, range, 0.42);
       this.damageCratesInRadius(this.px, this.pz, range);
-      const targets = [...this.enemies]
-        .filter((e) => Math.hypot(e.x - this.px, e.z - this.pz) <= range + e.radius)
-        .slice(0, 8);
+      this.damageSecurityNodesInRadius(this.px, this.pz, range, Math.round(baseDmg * 3.0 * burstScale));
+      const targets = [...this.enemies].filter((e) => Math.hypot(e.x - this.px, e.z - this.pz) <= range + e.radius);
       for (const t of targets) {
+        const stacks = Math.max(1, t.trojanStacks);
+        t.trojanStacks = 0;
+        t.rig.trojanAura.visible = false;
+        this.shatterEnemyFrontShield(t);
         this.spawnLightningArc(this.px, this.pz, t.x, t.z, 0x34d399);
-        this.damageEnemy(t, Math.round(baseDmg * 2.85 * burstScale), true, 2.6, '點金駭入!');
-        this.spawnPickup(t.x + 0.5, t.z, 'gold', Math.round((14 + t.zoneLevel * 3) * this.getGoldMultiplier()));
-        if (Math.random() < 0.42) {
-          this.spawnPickup(t.x - 0.5, t.z, 'time', 1.3 * this.getTimeBonusMultiplier());
-        }
+        this.damageEnemy(t, Math.round(baseDmg * (2.2 + stacks * 0.65) * burstScale), {
+          isCrit: true,
+          knockback: 2.6,
+          label: `ROOT引爆 (${stacks}毒)!`,
+          ignoreShield: true,
+          breakPower: 18 + stacks * 5,
+        });
+        this.spawnPickup(t.x + 0.5, t.z, 'gold', Math.round((12 + stacks * 4) * this.getGoldMultiplier()));
+        if (stacks >= 3) this.spawnPickup(t.x - 0.5, t.z, 'time', 1.1 * this.getTimeBonusMultiplier());
       }
     }
 
-    this.triggerHitstop(0.08);
-    this.triggerShake(0.3, 0.42);
+    this.triggerHitstop(0.065);
+    this.triggerShake(0.24, 0.36);
   }
 
   private isBehindEnemy(e: EnemyEntity): boolean {
@@ -1111,9 +1417,22 @@ export class ZeroSecond3DEngine {
     const tx = this.px - e.x;
     const tz = this.pz - e.z;
     const len = Math.max(0.001, Math.hypot(tx, tz));
-    return (lx * tx + lz * tz) / len < -0.15;
+    return (lx * tx + lz * tz) / len < -0.1;
   }
 
+  private shatterEnemyFrontShield(e: EnemyEntity): void {
+    if (e.hasFrontShield && !e.frontShieldBroken) {
+      e.frontShieldBroken = true;
+      if (e.rig.frontShield) e.rig.frontShield.visible = false;
+      e.rig.backstabArc.visible = this.timeStopActive;
+      e.stunTimer = Math.max(e.stunTimer, 1.5);
+      soundEngine.play('shatter', 0.85);
+      this.spawnRingFx(e.x, e.z, 0x38bdf8, 3.6, 0.3);
+      this.spawnFloatingText(e.x, 2.8, e.z, '💥 正面重盾碎裂！', '#38bdf8', 'crit');
+    }
+  }
+
+  // ==================== DASH + PERFECT DODGE + CLASS DASH PERKS ====================
   public triggerDash(): void {
     if (!this.isPlaying || this.isPaused || this.modalLock) return;
     if (!this.timeStopActive && (this.dashCooldown > 0 || this.dashTimer > 0)) return;
@@ -1130,6 +1449,76 @@ export class ZeroSecond3DEngine {
       this.dashDirZ = Math.sin(this.facing);
     }
 
+    // Check for PERFECT DODGE (極限閃避): dashing right next to an enemy bullet or imminent telegraph!
+    if (!this.timeStopActive && this.perfectDodgeCooldown <= 0) {
+      let nearDanger = false;
+      for (const b of this.enemyBullets) {
+        if (Math.hypot(this.px - b.x, this.pz - b.z) <= 2.7) {
+          nearDanger = true;
+          break;
+        }
+      }
+      if (!nearDanger) {
+        for (const t of this.telegraphs) {
+          if (t.elapsed / t.duration < 0.45) continue;
+          if (t.kind === 'circle' && Math.hypot(this.px - t.x, this.pz - t.z) <= t.radius + 1.0) {
+            nearDanger = true;
+            break;
+          }
+          if (t.kind === 'line') {
+            const ex = t.x + Math.cos(t.angle) * t.length;
+            const ez = t.z + Math.sin(t.angle) * t.length;
+            if (this.pointToSegmentDist(this.px, this.pz, t.x, t.z, ex, ez) <= t.width * 0.75 + 0.8) {
+              nearDanger = true;
+              break;
+            }
+          }
+        }
+      }
+
+      if (nearDanger) {
+        this.perfectDodgeCooldown = 1.6;
+        this.timeStopGauge = Math.min(100, this.timeStopGauge + 25);
+        this.addTime(1.2);
+        this.skill1Cd = 0;
+        this.cameraZoomPunch = Math.max(this.cameraZoomPunch, 0.14);
+        this.triggerHitstop(0.055);
+        soundEngine.play('revive', 1.35);
+        this.spawnRingFx(this.px, this.pz, 0xfacc15, 4.5, 0.32);
+        this.spawnFloatingText(this.px, 2.8, this.pz, '⚡ 極限閃避！+1.2s / 技1刷新', '#facc15', 'time');
+        if (this.avatar.id === 'sakura') {
+          this.sakuraFocus = Math.min(5, this.sakuraFocus + 2);
+        }
+      }
+    }
+
+    // Class-Specific Dash Mechanics!
+    if (this.avatar.id === 'chrono' && this.timeStopActive && this.stasisAnchors.length < 3) {
+      const mesh = createStasisAnchorMesh(0x22d3ee);
+      mesh.position.set(this.px, 0, this.pz);
+      this.scene.add(mesh);
+      this.stasisAnchors.push({ mesh, x: this.px, z: this.pz, life: 12 });
+      soundEngine.play('mark', 1.25);
+      this.spawnFloatingText(this.px, 2.4, this.pz, `⏳ 布下奇點 (${this.stasisAnchors.length}/3)`, '#22d3ee', 'crit');
+    } else if (this.avatar.id === 'gilded') {
+      // Tactical Roll Instant Reload + Fire-Rate Surge!
+      const wasLow = this.gildedAmmo < 6;
+      this.gildedAmmo = 6;
+      this.gildedReloadTimer = 0;
+      this.gildedOverclockTimer = 2.6;
+      if (wasLow) {
+        soundEngine.play('pickup', 1.3);
+        this.spawnFloatingText(this.px, 2.4, this.pz, '🔫 翻滾完美裝填 6/6！', '#facc15', 'gold');
+      }
+    } else if (this.avatar.id === 'hacker') {
+      // Infect nearby enemies on dash!
+      for (const e of this.enemies) {
+        if (e.hp > 0 && Math.hypot(e.x - this.px, e.z - this.pz) <= 4.0 + e.radius) {
+          this.applyTrojanStack(e, 1);
+        }
+      }
+    }
+
     if ((this.chipCounts.chrono_clone || 0) > 0 && !this.timeStopActive) {
       this.spawnPhantomClone(this.px, this.pz);
     }
@@ -1139,18 +1528,56 @@ export class ZeroSecond3DEngine {
     else this.unfreezeCharge = Math.min(100, this.unfreezeCharge + 14);
     this.invulnTimer = Math.max(this.invulnTimer, 0.36);
     soundEngine.play('dash');
-    this.spawnRingFx(this.px, this.pz, this.timeStopActive ? 0xfacc15 : this.avatar.accentColor, 2.4, 0.24);
+    this.spawnRingFx(this.px, this.pz, this.timeStopActive ? 0xfacc15 : this.avatar.accentColor, 2.3, 0.24);
   }
 
-  // ==================== 12 UNIQUE CHOREOGRAPHED AVATAR ACTIVE SKILLS (3 PER HERO!) ====================
+  private applyTrojanStack(e: EnemyEntity, stacks: number): void {
+    e.trojanStacks = Math.min(5, e.trojanStacks + stacks);
+    e.rig.trojanAura.visible = e.trojanStacks > 0;
+    const sc = 0.92 + e.trojanStacks * 0.08;
+    e.rig.trojanAura.scale.set(sc, sc, 1);
+  }
+
+  private fireRicochetCoinSalvo(coinCount: number, dmgPerRay: number): void {
+    const candidates = [...this.enemies]
+      .filter((e) => e.hp > 0 && Math.hypot(e.x - this.px, e.z - this.pz) <= 15)
+      .sort((a, b) => (b.hasFrontShield && !b.frontShieldBroken ? 1 : 0) - (a.hasFrontShield && !a.frontShieldBroken ? 1 : 0));
+
+    for (let i = 0; i < coinCount; i += 1) {
+      const ang = this.facing + (i - (coinCount - 1) / 2) * 0.55;
+      const cx = this.px + Math.cos(ang) * 3.4;
+      const cz = this.pz + Math.sin(ang) * 3.4;
+      const coin = createRicochetCoinMesh();
+      coin.position.set(cx, 2.5, cz);
+      this.scene.add(coin);
+      this.fxList.push({ mesh: coin, life: 0.45, maxLife: 0.45, spinZ: 12, riseSpeed: 1.5 });
+      this.spawnLightningArc(this.px, this.pz, cx, cz, 0xfef08a);
+
+      const t = candidates[i % Math.max(1, candidates.length)];
+      if (t) {
+        this.spawnLightningArc(cx, cz, t.x, t.z, 0xfacc15);
+        this.shatterEnemyFrontShield(t);
+        this.damageEnemy(t, dmgPerRay, {
+          isCrit: true,
+          knockback: 2.2,
+          label: '🪙 硬幣折射破盾!',
+          ignoreShield: true,
+          breakPower: 24,
+        });
+        this.spawnPickup(t.x, t.z, 'gold', Math.round(12 * this.getGoldMultiplier()));
+      }
+    }
+  }
+
+  // ==================== 12 DISTINCT CLASS-DRIVEN ACTIVE SKILLS ====================
   public triggerSkill(slot: 1 | 2 | 3): void {
     if (!this.isPlaying || this.isPaused || this.modalLock) return;
     if (this.timeStopActive) {
-      this.showBanner('時停中專心免費連衝繞背／開寶箱，解除瞬間自動釋放終極爆發！', 1.4);
+      this.showBanner('時停中專心免費衝刺繞背／布奇點，解除瞬間自動釋放終極爆發！', 1.4);
       return;
     }
 
-    const cdMult = Math.pow(0.8, this.chipCounts.rapid_trigger || 0);
+    const cdMult = Math.pow(0.84, this.chipCounts.rapid_trigger || 0);
     if (slot === 1) {
       if (this.skill1Cd > 0) return;
       this.skill1Cd = this.avatar.skill1.cooldownSec * cdMult;
@@ -1167,149 +1594,234 @@ export class ZeroSecond3DEngine {
     this.emitHud();
   }
 
-  // Skill 1: High-Mobility Strike / Blink / Slide with Iaido / Dash choreography!
   private executeSkill1(): void {
     soundEngine.play('skill');
     this.facing = this.resolveAimAngle(15);
     this.visualYaw = Math.PI / 2 - this.facing;
     const baseDmg = this.getEffectiveWeaponDamage();
 
-    if (this.avatar.id === 'chrono' || this.avatar.id === 'sakura' || this.avatar.id === 'hacker') {
-      const isSakura = this.avatar.id === 'sakura';
-      const isHacker = this.avatar.id === 'hacker';
+    if (this.avatar.id === 'chrono') {
+      // Blink directly THROUGH enemies to flank behind them + drop a Stasis Anchor!
+      this.playHeroAnim('iaido', 0.4);
+      const startX = this.px;
+      const startZ = this.pz;
+      const endPos = this.stepWithCollisions(startX, startZ, Math.cos(this.facing) * 6.8, Math.sin(this.facing) * 6.8);
+      for (let g = 0; g < 3; g += 1) {
+        const t = g / 3;
+        this.spawnAfterimageAt(startX + (endPos.x - startX) * t, startZ + (endPos.z - startZ) * t, this.visualYaw, 0x22d3ee, 0.3);
+      }
+      this.px = endPos.x;
+      this.pz = endPos.z;
+      this.invulnTimer = Math.max(this.invulnTimer, 0.38);
+      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, 0x22d3ee, 7.2);
+      this.damageCratesInRadius(this.px, this.pz, 4.5);
+      this.damageSecurityNodesInRadius(this.px, this.pz, 4.8, Math.round(baseDmg * 2.5));
+
+      for (const e of [...this.enemies]) {
+        if (this.pointToSegmentDist(e.x, e.z, startX, startZ, this.px, this.pz) <= e.radius + 2.1) {
+          this.shatterEnemyFrontShield(e);
+          this.damageEnemy(e, Math.round(baseDmg * 2.4), {
+            isCrit: true,
+            knockback: 2.6,
+            label: '⚡ 折躍破盾!',
+            ignoreShield: true,
+            breakPower: 22,
+          });
+        }
+      }
+      if (this.stasisAnchors.length < 3) {
+        const mesh = createStasisAnchorMesh(0x22d3ee);
+        mesh.position.set(this.px, 0, this.pz);
+        this.scene.add(mesh);
+        this.stasisAnchors.push({ mesh, x: this.px, z: this.pz, life: 12 });
+      }
+      this.triggerShake(0.16, 0.22);
+    } else if (this.avatar.id === 'sakura') {
+      // Backstab Iaido Blink: builds +2 Focus (or consumes 5 Focus for 2.5x Armor-Piercing Execution + Dash Reset!)
       this.playHeroAnim('iaido', 0.42);
+      const isFullFocus = this.sakuraFocus >= 5;
+      if (isFullFocus) {
+        this.sakuraFocus = 0;
+        this.dashCooldown = 0;
+      } else {
+        this.sakuraFocus = Math.min(5, this.sakuraFocus + 2);
+      }
 
       const startX = this.px;
       const startZ = this.pz;
-      const dashDist = isSakura ? 7.2 : 6.4;
-      const endPos = this.stepWithCollisions(
-        startX,
-        startZ,
-        Math.cos(this.facing) * dashDist,
-        Math.sin(this.facing) * dashDist
-      );
-
-      // Leave 3 crisp 3D holographic voxel afterimages along the blink path!
+      const endPos = this.stepWithCollisions(startX, startZ, Math.cos(this.facing) * 7.6, Math.sin(this.facing) * 7.6);
       for (let g = 0; g < 3; g += 1) {
         const t = g / 3;
-        this.spawnAfterimageAt(
-          startX + (endPos.x - startX) * t,
-          startZ + (endPos.z - startZ) * t,
-          this.visualYaw,
-          this.avatar.accentColor,
-          0.35
-        );
+        this.spawnAfterimageAt(startX + (endPos.x - startX) * t, startZ + (endPos.z - startZ) * t, this.visualYaw, 0xf472b6, 0.34);
       }
-
       this.px = endPos.x;
       this.pz = endPos.z;
-      this.invulnTimer = Math.max(this.invulnTimer, 0.36);
+      this.invulnTimer = Math.max(this.invulnTimer, 0.4);
+      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, isFullFocus ? 0xfacc15 : 0xf472b6, isFullFocus ? 10.5 : 8.0);
+      this.damageCratesInRadius(this.px, this.pz, 4.8);
+      this.damageSecurityNodesInRadius(this.px, this.pz, 5.0, Math.round(baseDmg * (isFullFocus ? 5.2 : 2.6)));
 
-      if (isHacker) {
-        this.spawnRingFx(startX, startZ, 0x34d399, 4.2, 0.34);
-        this.spawnRingFx(this.px, this.pz, 0x34d399, 5.2, 0.38);
-        this.spawnLightningArc(startX, startZ, this.px, this.pz, 0x34d399);
-        this.damageCratesInRadius(this.px, this.pz, 5.0);
-        for (const e of [...this.enemies]) {
-          const hitEnd = Math.hypot(e.x - this.px, e.z - this.pz) <= 5.2 + e.radius;
-          const hitLine = this.pointToSegmentDist(e.x, e.z, startX, startZ, this.px, this.pz) <= e.radius + 1.8;
-          if (hitEnd || hitLine) {
-            this.applyHitToEnemy(e, Math.round(baseDmg * 2.25), true, 2.8, '代碼瞬駭!');
-            this.spawnPickup(e.x, e.z, 'gold', Math.round(8 * this.getGoldMultiplier()));
-          }
-        }
-      } else {
-        this.spawnAnimeSlashFx(this.px, this.pz, this.facing, this.avatar.accentColor, isSakura ? 8.6 : 7.6);
-        this.spawnLightningArc(startX, startZ, this.px, this.pz, this.avatar.accentColor);
-        this.damageCratesInRadius(this.px, this.pz, 4.5);
-        for (const e of [...this.enemies]) {
-          if (this.pointToSegmentDist(e.x, e.z, startX, startZ, this.px, this.pz) <= e.radius + 2.1) {
-            if (isSakura) e.bleedStacks = Math.min(25, e.bleedStacks + 4);
-            this.applyHitToEnemy(e, Math.round(baseDmg * (isSakura ? 2.55 : 2.3)), true, 3.2, isSakura ? '緋櫻居合!' : '裂空閃斬!');
-          }
+      for (const e of [...this.enemies]) {
+        if (this.pointToSegmentDist(e.x, e.z, startX, startZ, this.px, this.pz) <= e.radius + 2.2) {
+          e.bleedStacks = Math.min(25, e.bleedStacks + (isFullFocus ? 8 : 4));
+          this.shatterEnemyFrontShield(e);
+          this.damageEnemy(e, Math.round(baseDmg * (isFullFocus ? 5.2 : 2.65)), {
+            isCrit: true,
+            knockback: 3.4,
+            label: isFullFocus ? '🌸 極・櫻魂一閃!' : '緋櫻背刺!',
+            ignoreShield: true,
+            breakPower: isFullFocus ? 42 : 22,
+          });
         }
       }
-      this.triggerHitstop(0.05);
-      this.triggerShake(0.18, 0.25);
-    } else {
-      // Gilded Gunslinger: Tactical Slide + 9-Bullet Armor-Piercing Fan!
-      this.playHeroAnim('shoot', 0.36);
-      const slideBack = this.stepWithCollisions(
-        this.px,
-        this.pz,
-        -Math.cos(this.facing) * 3.2,
-        -Math.sin(this.facing) * 3.2
-      );
-      this.spawnAfterimageAt(this.px, this.pz, this.visualYaw, 0xfacc15, 0.3);
+      if (isFullFocus) this.cameraZoomPunch = Math.max(this.cameraZoomPunch, 0.2);
+      this.triggerHitstop(isFullFocus ? 0.07 : 0.045);
+      this.triggerShake(0.2, isFullFocus ? 0.32 : 0.22);
+    } else if (this.avatar.id === 'gilded') {
+      // Tactical Slide + Golden Ricochet Coin Laser + Instant 6/6 Reload!
+      this.playHeroAnim('shoot', 0.34);
+      this.gildedAmmo = 6;
+      this.gildedOverclockTimer = 2.6;
+      const slideBack = this.stepWithCollisions(this.px, this.pz, -Math.cos(this.facing) * 3.0, -Math.sin(this.facing) * 3.0);
+      this.spawnAfterimageAt(this.px, this.pz, this.visualYaw, 0xfacc15, 0.28);
       this.px = slideBack.x;
       this.pz = slideBack.z;
-      for (let i = 0; i < 9; i += 1) {
-        const spread = (i - 4) * 0.12;
-        this.spawnPlayerBullet(this.facing + spread, Math.round(baseDmg * 1.55), 25, 0xfacc15, true, true, false, 0);
+      this.damageSecurityNodesInRadius(this.px, this.pz, 10, Math.round(baseDmg * 2.5));
+      this.fireRicochetCoinSalvo(2, Math.round(baseDmg * 2.75));
+      this.triggerShake(0.14, 0.2);
+    } else {
+      // Hacker Trojan Blink: infects everyone crossed with +3 Trojan stacks!
+      this.playHeroAnim('iaido', 0.38);
+      const startX = this.px;
+      const startZ = this.pz;
+      const endPos = this.stepWithCollisions(startX, startZ, Math.cos(this.facing) * 6.6, Math.sin(this.facing) * 6.6);
+      this.px = endPos.x;
+      this.pz = endPos.z;
+      this.invulnTimer = Math.max(this.invulnTimer, 0.38);
+      this.spawnRingFx(startX, startZ, 0x34d399, 4.0, 0.32);
+      this.spawnRingFx(this.px, this.pz, 0x34d399, 5.0, 0.36);
+      this.spawnLightningArc(startX, startZ, this.px, this.pz, 0x34d399);
+      this.damageCratesInRadius(this.px, this.pz, 5.0);
+      this.damageSecurityNodesInRadius(this.px, this.pz, 5.2, Math.round(baseDmg * 2.4));
+      for (const e of [...this.enemies]) {
+        const hitEnd = Math.hypot(e.x - this.px, e.z - this.pz) <= 5.2 + e.radius;
+        const hitLine = this.pointToSegmentDist(e.x, e.z, startX, startZ, this.px, this.pz) <= e.radius + 1.9;
+        if (hitEnd || hitLine) {
+          this.applyTrojanStack(e, 3);
+          this.damageEnemy(e, Math.round(baseDmg * 2.1), {
+            isCrit: true,
+            knockback: 2.0,
+            label: `🦠 植入木馬 (${e.trojanStacks}層)!`,
+            ignoreShield: true,
+            breakPower: 16,
+          });
+        }
       }
       this.triggerShake(0.14, 0.2);
     }
   }
 
-  // Skill 2: Airborne 360° Spinning Whirlwind / Bullet Storm / EMP Matrix!
   private executeSkill2(): void {
     soundEngine.play('heavySlam');
     const baseDmg = this.getEffectiveWeaponDamage();
     this.whirlwindTickTimer = 0;
 
-    if (this.avatar.id === 'chrono' || this.avatar.id === 'sakura') {
-      this.playHeroAnim('whirlwind', 0.72);
-      const col = this.avatar.accentColor;
-      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, col, 9.6);
-      this.spawnAnimeSlashFx(this.px, this.pz, this.facing + Math.PI, 0xfacc15, 8.8);
-      this.spawnRingFx(this.px, this.pz, col, 6.2, 0.45);
-      this.clearEnemyBulletsInRadius(this.px, this.pz, 5.8);
-      this.damageCratesInRadius(this.px, this.pz, 6.2);
+    if (this.avatar.id === 'chrono') {
+      // Gravity Reversal Field: Reflects ALL nearby bullets into homing counter-bolts + pulls enemies!
+      this.playHeroAnim('whirlwind', 0.65);
+      this.spawnRingFx(this.px, this.pz, 0x22d3ee, 7.2, 0.44);
+      const count = this.reflectBulletsIntoCounterBolts(this.px, this.pz, 7.6, Math.round(baseDmg * 1.6));
+      this.damageCratesInRadius(this.px, this.pz, 6.5);
+      this.damageSecurityNodesInRadius(this.px, this.pz, 6.5, Math.round(baseDmg * 2.6));
       for (const e of [...this.enemies]) {
-        if (Math.hypot(e.x - this.px, e.z - this.pz) <= 6.2 + e.radius) {
-          if (this.avatar.id === 'sakura') e.bleedStacks = Math.min(25, e.bleedStacks + 4);
-          this.applyHitToEnemy(
-            e,
-            Math.round(baseDmg * 2.4),
-            true,
-            3.4,
-            this.avatar.id === 'sakura' ? '千櫻龍捲!' : '時空旋風!'
-          );
+        if (Math.hypot(e.x - this.px, e.z - this.pz) <= 6.8 + e.radius) {
+          this.damageEnemy(e, Math.round(baseDmg * 2.45), {
+            isCrit: true,
+            knockback: -2.2,
+            label: count > 0 ? `重力彈反 (${count})!` : '重力反轉!',
+            ignoreShield: true,
+            breakPower: 26,
+          });
         }
       }
-      this.triggerShake(0.22, 0.28);
-    } else if (this.avatar.id === 'gilded') {
-      // 360° Spinning Bullet Storm!
-      this.playHeroAnim('whirlwind', 0.7);
-      this.spawnRingFx(this.px, this.pz, 0xfacc15, 6.0, 0.4);
-      for (let i = 0; i < 18; i += 1) {
-        const a = (i / 18) * Math.PI * 2;
-        this.spawnPlayerBullet(a, Math.round(baseDmg * 1.45), 22, 0xfacc15, i % 2 === 0, false, true, 1.5);
-      }
-      this.triggerShake(0.2, 0.25);
-    } else {
-      // Hacker EMP Viral Matrix Field!
-      this.playHeroAnim('cast_overdrive', 0.58);
-      this.spawnRingFx(this.px, this.pz, 0x34d399, 8.4, 0.5);
-      this.clearEnemyBulletsInRadius(this.px, this.pz, 8.2);
-      this.damageCratesInRadius(this.px, this.pz, 8.2);
-      const targets = [...this.enemies].filter((e) => Math.hypot(e.x - this.px, e.z - this.pz) <= 8.6 + e.radius);
-      for (const t of targets) {
-        this.spawnLightningArc(this.px, this.pz, t.x, t.z, 0x34d399);
-        t.chillTimer = Math.max(t.chillTimer, 2.6);
-        this.applyHitToEnemy(t, Math.round(baseDmg * 2.5), true, 2.2, '病毒矩陣!');
+      this.triggerShake(0.2, 0.26);
+    } else if (this.avatar.id === 'sakura') {
+      // Mikiri Parry Counter Storm: 0.6s Invuln + Parrying bullets grants up to +3 Sakura Focus!
+      this.playHeroAnim('whirlwind', 0.66);
+      this.invulnTimer = Math.max(this.invulnTimer, 0.62);
+      this.sakuraParryTimer = 0.62;
+      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, 0xf472b6, 8.8);
+      this.spawnRingFx(this.px, this.pz, 0xf472b6, 6.0, 0.4);
+      this.damageCratesInRadius(this.px, this.pz, 6.0);
+      this.damageSecurityNodesInRadius(this.px, this.pz, 6.0, Math.round(baseDmg * 2.6));
+      for (const e of [...this.enemies]) {
+        if (Math.hypot(e.x - this.px, e.z - this.pz) <= 6.0 + e.radius) {
+          e.bleedStacks = Math.min(25, e.bleedStacks + 4);
+          this.damageEnemy(e, Math.round(baseDmg * 2.55), {
+            isCrit: true,
+            knockback: 3.2,
+            label: '🌪️ 見切反擊!',
+            ignoreShield: true,
+            breakPower: 24,
+          });
+        }
       }
       this.triggerShake(0.2, 0.26);
+    } else if (this.avatar.id === 'gilded') {
+      // Fan-the-Hammer 16 Armor-Piercing Homing Rounds!
+      this.playHeroAnim('whirlwind', 0.62);
+      this.gildedAmmo = 6;
+      this.spawnRingFx(this.px, this.pz, 0xfacc15, 5.8, 0.38);
+      for (let i = 0; i < 16; i += 1) {
+        const a = (i / 16) * Math.PI * 2;
+        this.spawnPlayerBulletAt(
+          this.px,
+          this.pz,
+          a,
+          Math.round(baseDmg * 1.45),
+          23,
+          0xfacc15,
+          i % 2 === 0,
+          false,
+          true,
+          1.4,
+          true,
+          6
+        );
+      }
+      this.triggerShake(0.18, 0.24);
+    } else {
+      // Hacker System Hijack: Shatters ALL Frontal Shields + 2s Stun + Clears Bullets!
+      this.playHeroAnim('cast_overdrive', 0.54);
+      this.spawnRingFx(this.px, this.pz, 0x34d399, 9.2, 0.45);
+      this.clearEnemyBulletsInRadius(this.px, this.pz, 8.8);
+      this.damageCratesInRadius(this.px, this.pz, 8.8);
+      this.damageSecurityNodesInRadius(this.px, this.pz, 9.0, Math.round(baseDmg * 2.8));
+      for (const t of [...this.enemies]) {
+        if (Math.hypot(t.x - this.px, t.z - this.pz) <= 9.2 + t.radius) {
+          this.applyTrojanStack(t, 2);
+          this.shatterEnemyFrontShield(t);
+          t.stunTimer = Math.max(t.stunTimer, 2.0);
+          t.chillTimer = Math.max(t.chillTimer, 2.6);
+          this.spawnLightningArc(this.px, this.pz, t.x, t.z, 0x34d399);
+          this.damageEnemy(t, Math.round(baseDmg * (2.2 + t.trojanStacks * 0.35)), {
+            isCrit: true,
+            knockback: 2.0,
+            label: '🔓 系統劫持・破盾!',
+            ignoreShield: true,
+            breakPower: 32,
+          });
+        }
+      }
+      this.triggerShake(0.18, 0.25);
     }
   }
 
-  // Skill 3: Ultimate Overdrive (Leaping Sword Rain / Judgement Dimension Cuts / Orbital Lasers / Jackpot Storm!)
   private executeSkill3(): void {
     soundEngine.play('boss');
-    this.cameraZoomPunch = Math.max(this.cameraZoomPunch, 0.22);
+    this.cameraZoomPunch = Math.max(this.cameraZoomPunch, 0.2);
     const baseDmg = this.getEffectiveWeaponDamage();
 
-    // Flash Dramatic Cut-In on Skill 3 Ultimate too!
     this.callbacks.onCutIn({
       avatarId: this.avatar.id,
       portraitUrl: this.avatar.portraitUrl,
@@ -1319,108 +1831,138 @@ export class ZeroSecond3DEngine {
     });
 
     if (this.avatar.id === 'chrono') {
-      // Leaping high to summon 14 giant falling 3D Light Swords!
-      this.playHeroAnim('leap_slam', 0.65);
-      this.spawnRingFx(this.px, this.pz, 0x22d3ee, 9.5, 0.55);
-      this.spawnGroundScar(this.px, this.pz, 0x22d3ee, 4.6);
-      const nearby = [...this.enemies].filter((e) => Math.hypot(e.x - this.px, e.z - this.pz) <= 13);
-      for (let i = 0; i < 14; i += 1) {
+      this.playHeroAnim('leap_slam', 0.62);
+      this.spawnRingFx(this.px, this.pz, 0x22d3ee, 9.0, 0.48);
+      this.spawnGroundScar(this.px, this.pz, 0x22d3ee, 4.4);
+      const nearby = [...this.enemies].filter((e) => Math.hypot(e.x - this.px, e.z - this.pz) <= 14);
+      for (let i = 0; i < 12; i += 1) {
         const t = nearby[i % Math.max(1, nearby.length)];
-        const tx = t ? t.x + (Math.random() - 0.5) * 2.2 : this.px + (Math.random() - 0.5) * 11;
-        const tz = t ? t.z + (Math.random() - 0.5) * 2.2 : this.pz + (Math.random() - 0.5) * 11;
+        const tx = t ? t.x + (Math.random() - 0.5) * 1.8 : this.px + (Math.random() - 0.5) * 10;
+        const tz = t ? t.z + (Math.random() - 0.5) * 1.8 : this.pz + (Math.random() - 0.5) * 10;
         const sword = createPhantomSwordMesh(i % 2 === 0 ? 0x22d3ee : 0xfacc15);
-        sword.scale.set(1.5, 1.5, 1.8);
+        sword.scale.set(1.4, 1.4, 1.7);
         sword.rotation.x = Math.PI / 2;
-        sword.position.set(tx, 14 + i * 1.1, tz);
+        sword.position.set(tx, 14 + i * 1.0, tz);
         this.scene.add(sword);
         this.fallingStrikes.push({
           mesh: sword,
           x: tx,
-          y: 14 + i * 1.1,
+          y: 14 + i * 1.0,
           z: tz,
-          fallSpeed: 36,
-          damage: Math.round(baseDmg * 2.4),
+          fallSpeed: 38,
+          damage: Math.round(baseDmg * 2.7),
           radius: 3.1,
           color: 0x22d3ee,
           label: '穹頂劍雨!',
+          isActiveSkill: true,
         });
       }
     } else if (this.avatar.id === 'sakura') {
-      // Judgement Dimension Cut: 8 crisscrossing spatial slash beams across the entire area!
-      this.playHeroAnim('leap_slam', 0.65);
+      this.playHeroAnim('leap_slam', 0.62);
+      const focusMult = 1 + this.sakuraFocus * 0.3;
+      const usedFocus = this.sakuraFocus;
+      this.sakuraFocus = 0;
       const range = 10.5;
       this.clearEnemyBulletsInRadius(this.px, this.pz, range);
       this.damageCratesInRadius(this.px, this.pz, range);
-      this.spawnGroundScar(this.px, this.pz, 0xf472b6, 5.2);
-      for (let i = 0; i < 8; i += 1) {
-        const a = (i / 8) * Math.PI;
-        const cx = this.px + (Math.random() - 0.5) * 4.5;
-        const cz = this.pz + (Math.random() - 0.5) * 4.5;
-        this.spawnLightningArc(cx - Math.cos(a) * 8, cz - Math.sin(a) * 8, cx + Math.cos(a) * 8, cz + Math.sin(a) * 8, i % 2 === 0 ? 0xf472b6 : 0xfacc15);
+      this.damageSecurityNodesInRadius(this.px, this.pz, range, Math.round(baseDmg * 4.5 * focusMult));
+      this.spawnGroundScar(this.px, this.pz, 0xf472b6, 5.0);
+      for (let i = 0; i < 6; i += 1) {
+        const a = (i / 6) * Math.PI;
+        const cx = this.px + (Math.random() - 0.5) * 4.0;
+        const cz = this.pz + (Math.random() - 0.5) * 4.0;
+        this.spawnLightningArc(cx - Math.cos(a) * 7.5, cz - Math.sin(a) * 7.5, cx + Math.cos(a) * 7.5, cz + Math.sin(a) * 7.5, i % 2 === 0 ? 0xf472b6 : 0xfacc15);
       }
-      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, 0xf472b6, 15.0);
-      this.spawnAnimeSlashFx(this.px, this.pz, this.facing + Math.PI * 0.5, 0xfacc15, 13.5);
+      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, 0xf472b6, 13.5);
       for (const e of [...this.enemies]) {
         if (Math.hypot(e.x - this.px, e.z - this.pz) <= range + e.radius) {
           const extra = e.bleedStacks * Math.round(baseDmg * 0.45);
           e.bleedStacks = 0;
-          this.damageEnemy(e, Math.round(baseDmg * 4.0) + extra, true, 4.5, '次元斬斷!');
+          this.shatterEnemyFrontShield(e);
+          this.damageEnemy(e, Math.round(baseDmg * 4.2 * focusMult) + extra, {
+            isCrit: true,
+            knockback: 4.4,
+            label: usedFocus > 0 ? `次元斬斷 (${usedFocus}層)!` : '次元斬斷!',
+            ignoreShield: true,
+            breakPower: 38 + usedFocus * 8,
+          });
         }
       }
-      this.triggerHitstop(0.09);
-      this.triggerShake(0.32, 0.45);
+      this.triggerHitstop(0.08);
+      this.triggerShake(0.28, 0.4);
     } else if (this.avatar.id === 'gilded') {
-      // 7 Orbital Satellite Golden Lasers!
-      this.playHeroAnim('cast_overdrive', 0.65);
+      this.playHeroAnim('cast_overdrive', 0.62);
+      this.gildedAmmo = 6;
       const nearby = [...this.enemies].filter((e) => Math.hypot(e.x - this.px, e.z - this.pz) <= 14);
-      for (let i = 0; i < 7; i += 1) {
+      this.damageSecurityNodesInRadius(this.px, this.pz, 13, Math.round(baseDmg * 4.2));
+      for (let i = 0; i < 6; i += 1) {
         const t = nearby[i % Math.max(1, nearby.length)];
-        const tx = t ? t.x : this.px + Math.cos((i / 7) * Math.PI * 2) * 5.2;
-        const tz = t ? t.z : this.pz + Math.sin((i / 7) * Math.PI * 2) * 5.2;
-        this.spawnSkyBeam(tx, tz, 0xfacc15, 1.35);
-        this.spawnRingFx(tx, tz, 0xfacc15, 3.6, 0.42);
-        this.spawnGroundScar(tx, tz, 0xfacc15, 2.8);
+        const tx = t ? t.x : this.px + Math.cos((i / 6) * Math.PI * 2) * 5.0;
+        const tz = t ? t.z : this.pz + Math.sin((i / 6) * Math.PI * 2) * 5.0;
+        this.spawnSkyBeam(tx, tz, 0xfacc15, 1.25);
+        this.spawnRingFx(tx, tz, 0xfacc15, 3.5, 0.4);
+        this.spawnGroundScar(tx, tz, 0xfacc15, 2.7);
         for (const e of [...this.enemies]) {
           if (Math.hypot(e.x - tx, e.z - tz) <= 3.6 + e.radius) {
-            this.damageEnemy(e, Math.round(baseDmg * 3.4), true, 3.2, '衛星砲擊!');
+            this.shatterEnemyFrontShield(e);
+            this.damageEnemy(e, Math.round(baseDmg * 3.6), {
+              isCrit: true,
+              knockback: 3.0,
+              label: '🛰️ 衛星破盾砲!',
+              ignoreShield: true,
+              breakPower: 32,
+            });
             this.spawnPickup(e.x, e.z, 'gold', Math.round(16 * this.getGoldMultiplier()));
           }
         }
       }
-      this.triggerHitstop(0.075);
-      this.triggerShake(0.3, 0.42);
+      this.triggerHitstop(0.07);
+      this.triggerShake(0.26, 0.38);
     } else {
-      // Hacker Overclock Jackpot Storm!
-      this.playHeroAnim('cast_overdrive', 0.65);
-      const range = 12.0;
-      this.spawnRingFx(this.px, this.pz, 0x34d399, range, 0.55);
-      this.spawnRingFx(this.px, this.pz, 0xfacc15, range * 0.7, 0.45);
-      this.spawnGroundScar(this.px, this.pz, 0x34d399, 5.2);
+      // Hacker ROOT Nuclear Detonation!
+      this.playHeroAnim('cast_overdrive', 0.62);
+      const range = 13.0;
+      this.spawnRingFx(this.px, this.pz, 0x34d399, range, 0.5);
+      this.spawnGroundScar(this.px, this.pz, 0x34d399, 4.8);
       this.clearEnemyBulletsInRadius(this.px, this.pz, range);
+      this.damageSecurityNodesInRadius(this.px, this.pz, range, Math.round(baseDmg * 4.2));
       const targets = [...this.enemies].filter((e) => Math.hypot(e.x - this.px, e.z - this.pz) <= range + e.radius);
       for (const t of targets) {
-        this.spawnSkyBeam(t.x, t.z, 0x34d399, 0.9);
-        this.damageEnemy(t, Math.round(baseDmg * 3.4), true, 3.0, '點金風暴!');
-        this.spawnPickup(t.x + 0.4, t.z, 'gold', Math.round(24 * this.getGoldMultiplier()));
-        this.spawnPickup(t.x - 0.4, t.z, 'gold', Math.round(18 * this.getGoldMultiplier()));
-        if (Math.random() < 0.45) this.spawnPickup(t.x, t.z + 0.4, 'time', 1.5 * this.getTimeBonusMultiplier());
+        const stacks = Math.max(1, t.trojanStacks);
+        t.trojanStacks = 0;
+        t.rig.trojanAura.visible = false;
+        this.shatterEnemyFrontShield(t);
+        this.spawnSkyBeam(t.x, t.z, 0x34d399, 0.85);
+        this.damageEnemy(t, Math.round(baseDmg * (2.8 + stacks * 0.85)), {
+          isCrit: true,
+          knockback: 2.8,
+          label: `💻 ROOT核爆 (${stacks}層)!`,
+          ignoreShield: true,
+          breakPower: 25 + stacks * 6,
+        });
+        this.spawnPickup(t.x + 0.4, t.z, 'gold', Math.round((16 + stacks * 5) * this.getGoldMultiplier()));
+        if (stacks >= 2) this.spawnPickup(t.x, t.z + 0.4, 'time', 1.2 * this.getTimeBonusMultiplier());
       }
-      this.triggerHitstop(0.08);
-      this.triggerShake(0.3, 0.4);
+      this.triggerHitstop(0.075);
+      this.triggerShake(0.26, 0.36);
     }
   }
 
-  // ==================== 10 VISIBLE 3D AUTO-TRIGGERING SKILL MODULES ====================
+  // ==================== REBALANCED 3D SKILL MODULES (SUPPORT & SYNERGY, NOT AFK WIN!) ====================
+  private getChipScale(lv: number): number {
+    // Diminishing returns past LV.4 so high-level chips feel strong without letting players AFK walk through Z24!
+    return 1 + Math.min(4, lv) * 0.22 + Math.max(0, lv - 4) * 0.08;
+  }
+
   private rebuildOrbitModules(): void {
     if (!this.heroRig) return;
 
-    // 1. Orbiting 3D Phantom Swords (Awakens at LV.4+ into Crimson-Gold 萬劍覺醒!)
     this.heroRig.swordOrbit.clear();
     const swordLv = this.chipCounts.phantom_swords || 0;
     if (swordLv > 0) {
       const awakened = swordLv >= 4;
-      const count = 1 + Math.min(6, swordLv);
-      const radius = awakened ? 3.1 : 2.75;
+      const count = 1 + Math.min(5, swordLv);
+      const radius = awakened ? 3.05 : 2.7;
       for (let i = 0; i < count; i += 1) {
         const a = (i / count) * Math.PI * 2;
         const col = awakened
@@ -1431,14 +1973,13 @@ export class ZeroSecond3DEngine {
             ? 0x22d3ee
             : 0xf472b6;
         const sw = createPhantomSwordMesh(col);
-        if (awakened) sw.scale.set(1.3, 1.3, 1.3);
+        if (awakened) sw.scale.set(1.25, 1.25, 1.25);
         sw.position.set(Math.cos(a) * radius, 0, Math.sin(a) * radius);
         sw.rotation.y = -a;
         this.heroRig.swordOrbit.add(sw);
       }
     }
 
-    // 2. Orbiting 3D Aegis Shields
     this.heroRig.aegisOrbit.clear();
     const aegisLv = this.chipCounts.aegis_orbit || 0;
     if (aegisLv > 0) {
@@ -1457,34 +1998,39 @@ export class ZeroSecond3DEngine {
     if (!this.heroRig || this.timeStopActive) return;
     const baseDmg = this.getEffectiveWeaponDamage();
 
-    // Module 1: Orbiting 3D Phantom Swords physically slice enemies! (LV.4+ 🔥 萬劍覺醒 shoots piercing homing golden swords!)
+    // Module 1: Orbiting 3D Phantom Swords (LV.4+ 🔥 萬劍覺醒!)
     const swordLv = this.chipCounts.phantom_swords || 0;
     if (swordLv > 0) {
-      this.heroRig.swordOrbit.rotation.y += dt * (4.0 + swordLv * 0.65);
+      this.heroRig.swordOrbit.rotation.y += dt * (3.8 + Math.min(4, swordLv) * 0.55);
       for (const [eid, cd] of [...this.swordHitCooldowns.entries()]) {
         if (cd - dt <= 0) this.swordHitCooldowns.delete(eid);
         else this.swordHitCooldowns.set(eid, cd - dt);
       }
-      const swordDmg = Math.round(baseDmg * (0.78 + swordLv * 0.22));
-      const sliceRadius = swordLv >= 4 ? 3.85 : 3.5;
+      const swordDmg = Math.round(baseDmg * 0.45 * this.getChipScale(swordLv));
+      const sliceRadius = swordLv >= 4 ? 3.8 : 3.45;
       for (const e of [...this.enemies]) {
         if (e.hp <= 0 || this.swordHitCooldowns.has(e.id)) continue;
         const d = Math.hypot(e.x - this.px, e.z - this.pz);
-        if (d >= 1.4 && d <= sliceRadius + e.radius) {
-          this.swordHitCooldowns.set(e.id, 0.42);
-          this.damageEnemy(e, swordDmg, swordLv >= 4, 1.2, swordLv >= 4 ? '🔥 覺醒劍氣!' : '飛劍斬!');
+        if (d >= 1.3 && d <= sliceRadius + e.radius) {
+          this.swordHitCooldowns.set(e.id, 0.5);
+          this.damageEnemy(e, swordDmg, {
+            isCrit: swordLv >= 4,
+            knockback: 1.0,
+            label: swordLv >= 4 ? '🔥 覺醒劍氣' : undefined,
+            isPassiveChip: true,
+          });
         }
       }
 
       if (swordLv >= 4) {
         this.awakenedSwordTimer -= dt;
         if (this.awakenedSwordTimer <= 0) {
-          const target = this.findNearestEnemy(this.px, this.pz, 15);
+          const target = this.findNearestEnemy(this.px, this.pz, 14);
           if (target) {
-            this.awakenedSwordTimer = 0.9;
+            this.awakenedSwordTimer = 1.25;
             const ang = Math.atan2(target.z - this.pz, target.x - this.px);
             const swMesh = createPhantomSwordMesh(0xfacc15);
-            swMesh.scale.set(1.22, 1.22, 1.22);
+            swMesh.scale.set(1.15, 1.15, 1.15);
             swMesh.position.set(this.px, 1.2, this.pz);
             swMesh.rotation.y = Math.PI / 2 - ang;
             this.scene.add(swMesh);
@@ -1494,12 +2040,12 @@ export class ZeroSecond3DEngine {
               x: this.px,
               y: 1.2,
               z: this.pz,
-              vx: Math.cos(ang) * 26,
+              vx: Math.cos(ang) * 25,
               vy: 0,
-              vz: Math.sin(ang) * 26,
-              damage: Math.round(baseDmg * (1.8 + swordLv * 0.25)),
-              radius: 0.72,
-              life: 1.5,
+              vz: Math.sin(ang) * 25,
+              damage: Math.round(baseDmg * 1.1 * this.getChipScale(swordLv)),
+              radius: 0.7,
+              life: 1.4,
               isCrit: true,
               hitIds: new Set<number>(),
               pierce: true,
@@ -1513,15 +2059,14 @@ export class ZeroSecond3DEngine {
       }
     }
 
-    // Module 2: Orbiting Aegis Shields physically delete incoming enemy bullets!
+    // Module 2: Orbiting Aegis Shields (blocks enemy bullets cleanly!)
     const aegisLv = this.chipCounts.aegis_orbit || 0;
     if (aegisLv > 0) {
-      this.heroRig.aegisOrbit.rotation.y -= dt * 3.2;
+      this.heroRig.aegisOrbit.rotation.y -= dt * 3.0;
       for (let i = this.enemyBullets.length - 1; i >= 0; i -= 1) {
         const b = this.enemyBullets[i];
-        const d = Math.hypot(b.x - this.px, b.z - this.pz);
-        if (d <= 2.65) {
-          this.spawnRingFx(b.x, b.z, 0x38bdf8, 1.4, 0.2);
+        if (Math.hypot(b.x - this.px, b.z - this.pz) <= 2.45) {
+          this.spawnRingFx(b.x, b.z, 0x38bdf8, 1.3, 0.18);
           this.scene.remove(b.mesh);
           this.disposeObject3D(b.mesh);
           this.enemyBullets.splice(i, 1);
@@ -1529,36 +2074,41 @@ export class ZeroSecond3DEngine {
       }
     }
 
-    // Module 3: Orbital Chain Lightning Matrix!
+    // Module 3: Orbital Chain Lightning (rebalanced cadence so it assists rather than AFK-clearing!)
     const lightLv = this.chipCounts.orbital_lightning || 0;
     if (lightLv > 0) {
       this.lightningTimer -= dt;
       if (this.lightningTimer <= 0) {
-        this.lightningTimer = Math.max(1.1, 2.2 - lightLv * 0.18);
+        this.lightningTimer = Math.max(1.7, 2.7 - Math.min(4, lightLv) * 0.18);
         const targets = [...this.enemies]
-          .filter((e) => e.hp > 0 && Math.hypot(e.x - this.px, e.z - this.pz) <= 13)
+          .filter((e) => e.hp > 0 && Math.hypot(e.x - this.px, e.z - this.pz) <= 12)
           .sort(() => Math.random() - 0.5)
-          .slice(0, 1 + lightLv);
+          .slice(0, 1 + Math.min(3, lightLv));
         for (const t of targets) {
-          this.spawnSkyBeam(t.x, t.z, 0x38bdf8, 0.55);
-          this.spawnRingFx(t.x, t.z, 0x38bdf8, 2.6, 0.3);
-          this.damageEnemy(t, Math.round(baseDmg * (1.8 + lightLv * 0.35)), true, 1.5, '天譴落雷!');
+          this.spawnSkyBeam(t.x, t.z, 0x38bdf8, 0.45);
+          this.spawnRingFx(t.x, t.z, 0x38bdf8, 2.2, 0.28);
+          this.damageEnemy(t, Math.round(baseDmg * 0.95 * this.getChipScale(lightLv)), {
+            isCrit: true,
+            knockback: 1.2,
+            label: '落雷',
+            isPassiveChip: true,
+          });
         }
       }
     }
 
-    // Module 4: Homing Micro-Missiles!
+    // Module 4: Homing Micro-Missiles
     const misLv = this.chipCounts.homing_missiles || 0;
     if (misLv > 0) {
       this.missileTimer -= dt;
       if (this.missileTimer <= 0) {
-        const near = this.findNearestEnemy(this.px, this.pz, 14);
+        const near = this.findNearestEnemy(this.px, this.pz, 13);
         if (near) {
-          this.missileTimer = Math.max(1.2, 2.3 - misLv * 0.16);
-          const count = 2 + misLv;
+          this.missileTimer = Math.max(1.8, 2.8 - Math.min(4, misLv) * 0.18);
+          const count = 1 + Math.min(4, misLv);
           soundEngine.play('shoot');
           for (let i = 0; i < count; i += 1) {
-            const a = this.facing + ((i - (count - 1) / 2) * 0.55);
+            const a = this.facing + (i - (count - 1) / 2) * 0.55;
             const mMesh = createMissileMesh();
             mMesh.position.set(this.px, 1.7, this.pz);
             this.scene.add(mMesh);
@@ -1568,16 +2118,16 @@ export class ZeroSecond3DEngine {
               y: 1.7,
               z: this.pz,
               vx: Math.cos(a) * 15,
-              vy: 4.5,
+              vy: 4.2,
               vz: Math.sin(a) * 15,
-              damage: Math.round(baseDmg * (1.35 + misLv * 0.25)),
-              radius: 0.65,
-              life: 2.2,
+              damage: Math.round(baseDmg * 0.72 * this.getChipScale(misLv)),
+              radius: 0.62,
+              life: 2.1,
               isCrit: false,
               hitIds: new Set<number>(),
               pierce: false,
               homing: true,
-              aoeRadius: 2.6,
+              aoeRadius: 2.3,
               color: 0xf97316,
             });
           }
@@ -1585,14 +2135,14 @@ export class ZeroSecond3DEngine {
       }
     }
 
-    // Module 5: Singularity Black Hole!
+    // Module 5: Singularity Black Hole
     const bhLv = this.chipCounts.black_hole || 0;
     if (bhLv > 0) {
       this.blackHoleTimer -= dt;
       if (this.blackHoleTimer <= 0) {
-        const target = this.findNearestEnemy(this.px, this.pz, 13);
+        const target = this.findNearestEnemy(this.px, this.pz, 12);
         if (target) {
-          this.blackHoleTimer = Math.max(3.2, 5.2 - bhLv * 0.35);
+          this.blackHoleTimer = Math.max(4.0, 5.8 - Math.min(4, bhLv) * 0.32);
           const mesh = createBlackHoleMesh();
           mesh.position.set(target.x, 0, target.z);
           this.scene.add(mesh);
@@ -1600,26 +2150,26 @@ export class ZeroSecond3DEngine {
             mesh,
             x: target.x,
             z: target.z,
-            radius: 5.5 + bhLv * 0.8,
-            life: 3.0,
-            tickTimer: 0.25,
-            damage: Math.round(baseDmg * (0.7 + bhLv * 0.22)),
+            radius: 5.0 + Math.min(4, bhLv) * 0.65,
+            life: 2.8,
+            tickTimer: 0.3,
+            damage: Math.round(baseDmg * 0.42 * this.getChipScale(bhLv)),
           });
           soundEngine.play('skill');
         }
       }
     }
 
-    // Module 6: Meteor Rain!
+    // Module 6: Meteor Rain
     const metLv = this.chipCounts.meteor_rain || 0;
     if (metLv > 0) {
       this.meteorTimer -= dt;
       if (this.meteorTimer <= 0) {
         const targets = [...this.enemies]
-          .filter((e) => e.hp > 0 && Math.hypot(e.x - this.px, e.z - this.pz) <= 13)
-          .slice(0, 1 + metLv);
+          .filter((e) => e.hp > 0 && Math.hypot(e.x - this.px, e.z - this.pz) <= 12)
+          .slice(0, 1 + Math.min(3, metLv));
         if (targets.length > 0) {
-          this.meteorTimer = Math.max(1.8, 3.2 - metLv * 0.2);
+          this.meteorTimer = Math.max(2.4, 3.8 - Math.min(4, metLv) * 0.24);
           for (let i = 0; i < targets.length; i += 1) {
             const t = targets[i];
             const meteor = createMeteorMesh();
@@ -1631,49 +2181,59 @@ export class ZeroSecond3DEngine {
               y: 15 + i * 2,
               z: t.z,
               fallSpeed: 28,
-              damage: Math.round(baseDmg * (2.3 + metLv * 0.4)),
-              radius: 3.4,
+              damage: Math.round(baseDmg * 1.18 * this.getChipScale(metLv)),
+              radius: 3.1,
               color: 0xf97316,
-              label: '炎爆流星!',
+              label: '流星',
+              isActiveSkill: false,
             });
           }
         }
       }
     }
 
-    // Module 7: Cryo Frost Nova!
+    // Module 7: Cryo Frost Nova (prime targets for ❄️ 碎冰爆擊!)
     const cryoLv = this.chipCounts.cryo_nova || 0;
     if (cryoLv > 0) {
       this.cryoNovaTimer -= dt;
       if (this.cryoNovaTimer <= 0) {
-        this.cryoNovaTimer = Math.max(1.8, 3.2 - cryoLv * 0.22);
-        const rad = 5.4 + cryoLv * 0.9;
-        this.spawnRingFx(this.px, this.pz, 0x7dd3fc, rad, 0.42);
+        this.cryoNovaTimer = Math.max(2.4, 3.8 - Math.min(4, cryoLv) * 0.24);
+        const rad = 5.2 + Math.min(4, cryoLv) * 0.7;
+        this.spawnRingFx(this.px, this.pz, 0x7dd3fc, rad, 0.38);
         for (const e of [...this.enemies]) {
           if (Math.hypot(e.x - this.px, e.z - this.pz) <= rad + e.radius) {
-            e.chillTimer = 2.8;
-            this.damageEnemy(e, Math.round(baseDmg * (1.2 + cryoLv * 0.3)), false, 2.0, '絕對零度!');
+            e.chillTimer = 3.2;
+            this.damageEnemy(e, Math.round(baseDmg * 0.65 * this.getChipScale(cryoLv)), {
+              knockback: 1.5,
+              label: '絕對零度',
+              isPassiveChip: true,
+            });
           }
         }
       }
     }
 
-    // Module 8: Midas Bounty Laser!
+    // Module 8: Midas Bounty Laser
     const midasLv = this.chipCounts.midas_laser || 0;
     if (midasLv > 0) {
       this.midasLaserTimer -= dt;
       if (this.midasLaserTimer <= 0) {
-        const t = this.findNearestEnemy(this.px, this.pz, 14);
+        const t = this.findNearestEnemy(this.px, this.pz, 13);
         if (t) {
-          this.midasLaserTimer = Math.max(1.8, 3.4 - midasLv * 0.25);
+          this.midasLaserTimer = Math.max(2.4, 4.0 - Math.min(4, midasLv) * 0.25);
           const a = Math.atan2(t.z - this.pz, t.x - this.px);
-          const ex = this.px + Math.cos(a) * 14;
-          const ez = this.pz + Math.sin(a) * 14;
+          const ex = this.px + Math.cos(a) * 13;
+          const ez = this.pz + Math.sin(a) * 13;
           this.spawnLightningArc(this.px, this.pz, ex, ez, 0xfacc15);
           for (const e of [...this.enemies]) {
-            if (this.pointToSegmentDist(e.x, e.z, this.px, this.pz, ex, ez) <= e.radius + 1.0) {
-              this.damageEnemy(e, Math.round(baseDmg * (1.7 + midasLv * 0.35)), true, 1.8, '點金雷射!');
-              this.spawnPickup(e.x, e.z, 'gold', Math.round(10 * this.getGoldMultiplier()));
+            if (this.pointToSegmentDist(e.x, e.z, this.px, this.pz, ex, ez) <= e.radius + 0.9) {
+              this.damageEnemy(e, Math.round(baseDmg * 0.95 * this.getChipScale(midasLv)), {
+                isCrit: true,
+                knockback: 1.4,
+                label: '點金光束',
+                isPassiveChip: true,
+              });
+              this.spawnPickup(e.x, e.z, 'gold', Math.round(8 * this.getGoldMultiplier()));
             }
           }
         }
@@ -1683,7 +2243,7 @@ export class ZeroSecond3DEngine {
 
   private spawnPhantomClone(x: number, z: number): void {
     const lv = this.chipCounts.chrono_clone || 1;
-    const mesh = createHeroAfterimageMesh(this.avatar.accentColor, 0.72);
+    const mesh = createHeroAfterimageMesh(this.avatar.accentColor, 0.68);
     mesh.position.set(x, 0, z);
     mesh.rotation.y = this.visualYaw;
     this.scene.add(mesh);
@@ -1692,9 +2252,9 @@ export class ZeroSecond3DEngine {
       x,
       z,
       yaw: this.visualYaw,
-      life: 4.5,
-      attackTimer: 0.35,
-      damage: Math.round(this.getEffectiveWeaponDamage() * (0.85 + lv * 0.25)),
+      life: 4.0,
+      attackTimer: 0.4,
+      damage: Math.round(this.getEffectiveWeaponDamage() * 0.62 * this.getChipScale(lv)),
       color: this.avatar.accentColor,
     });
   }
@@ -1702,39 +2262,59 @@ export class ZeroSecond3DEngine {
   private updateSpecialEntities(dt: number): void {
     if (this.timeStopActive) return;
 
-    // Update Falling Strikes (Sword Rain & Meteors)
+    // Spin active Stasis Anchors
+    for (let i = this.stasisAnchors.length - 1; i >= 0; i -= 1) {
+      const a = this.stasisAnchors[i];
+      a.life -= dt;
+      a.mesh.rotation.y += dt * 3.2;
+      if (a.life <= 0) {
+        this.scene.remove(a.mesh);
+        this.disposeObject3D(a.mesh);
+        this.stasisAnchors.splice(i, 1);
+      }
+    }
+
+    // Falling Strikes (Sword Rain & Meteors)
     for (let i = this.fallingStrikes.length - 1; i >= 0; i -= 1) {
       const f = this.fallingStrikes[i];
       f.y -= f.fallSpeed * dt;
       f.mesh.position.y = f.y;
       if (f.y <= 0.4) {
         soundEngine.play('heavySlam');
-        this.spawnRingFx(f.x, f.z, f.color, f.radius, 0.36);
-        this.spawnGroundScar(f.x, f.z, f.color, f.radius * 0.85);
+        this.spawnRingFx(f.x, f.z, f.color, f.radius, 0.34);
+        this.spawnGroundScar(f.x, f.z, f.color, f.radius * 0.8);
         this.damageCratesInRadius(f.x, f.z, f.radius);
+        this.damageSecurityNodesInRadius(f.x, f.z, f.radius, f.damage);
         for (const e of [...this.enemies]) {
           if (Math.hypot(e.x - f.x, e.z - f.z) <= f.radius + e.radius) {
-            this.damageEnemy(e, f.damage, true, 3.0, f.label);
+            this.damageEnemy(e, f.damage, {
+              isCrit: true,
+              knockback: 2.6,
+              label: f.label,
+              ignoreShield: Boolean(f.isActiveSkill),
+              breakPower: f.isActiveSkill ? 10 : 4,
+              isPassiveChip: !f.isActiveSkill,
+            });
           }
         }
-        this.triggerShake(0.12, 0.2);
+        this.triggerShake(0.1, 0.18);
         this.scene.remove(f.mesh);
         this.disposeObject3D(f.mesh);
         this.fallingStrikes.splice(i, 1);
       }
     }
 
-    // Update Black Holes (+ ⚡ 磁暴黑洞 Synergy when Orbital Lightning is unlocked!)
+    // Black Holes (+ ⚡ 磁暴黑洞 Synergy)
     for (let i = this.blackHoles.length - 1; i >= 0; i -= 1) {
       const bh = this.blackHoles[i];
       bh.life -= dt;
       bh.mesh.rotation.y += dt * 4.5;
-      this.clearEnemyBulletsInRadius(bh.x, bh.z, bh.radius * 0.75);
+      this.clearEnemyBulletsInRadius(bh.x, bh.z, bh.radius * 0.7);
       for (const e of this.enemies) {
         const d = Math.hypot(bh.x - e.x, bh.z - e.z);
         if (d > 0.8 && d <= bh.radius) {
           const a = Math.atan2(bh.z - e.z, bh.x - e.x);
-          const pull = (e.kind === 'boss' ? 2.2 : 5.6) * dt;
+          const pull = (e.kind === 'boss' ? 1.8 : 5.2) * dt;
           const mv = this.stepWithCollisions(e.x, e.z, Math.cos(a) * pull, Math.sin(a) * pull);
           e.x = mv.x;
           e.z = mv.z;
@@ -1742,7 +2322,7 @@ export class ZeroSecond3DEngine {
       }
       bh.tickTimer -= dt;
       if (bh.tickTimer <= 0) {
-        bh.tickTimer = 0.36;
+        bh.tickTimer = 0.42;
         this.blackHoleStormCounter += 1;
         const stormSynergy =
           (this.chipCounts.orbital_lightning || 0) > 0 && this.blackHoleStormCounter % 2 === 0;
@@ -1751,10 +2331,14 @@ export class ZeroSecond3DEngine {
           if (Math.hypot(e.x - bh.x, e.z - bh.z) <= bh.radius * 0.85 + e.radius) {
             if (stormSynergy && stormHits < 3) {
               stormHits += 1;
-              this.spawnSkyBeam(e.x, e.z, 0xc084fc, 0.65);
-              this.damageEnemy(e, Math.round(bh.damage * 2.15), true, 0, '⚡ 磁暴黑洞!');
+              this.spawnSkyBeam(e.x, e.z, 0xc084fc, 0.55);
+              this.damageEnemy(e, Math.round(bh.damage * 2.1), {
+                isCrit: true,
+                label: '⚡ 磁暴黑洞!',
+                isPassiveChip: true,
+              });
             } else {
-              this.damageEnemy(e, bh.damage, false, 0, '奇點吸引');
+              this.damageEnemy(e, bh.damage, { isPassiveChip: true });
             }
           }
         }
@@ -1766,19 +2350,19 @@ export class ZeroSecond3DEngine {
       }
     }
 
-    // Update Chrono Phantom Clones!
+    // Chrono Phantom Clones
     for (let i = this.clones.length - 1; i >= 0; i -= 1) {
       const cl = this.clones[i];
       cl.life -= dt;
       cl.attackTimer -= dt;
       if (cl.attackTimer <= 0) {
-        cl.attackTimer = 0.55;
-        const target = this.findNearestEnemy(cl.x, cl.z, 9.0);
+        cl.attackTimer = 0.6;
+        const target = this.findNearestEnemy(cl.x, cl.z, 8.5);
         if (target) {
           const ang = Math.atan2(target.z - cl.z, target.x - cl.x);
           cl.mesh.rotation.y = Math.PI / 2 - ang;
-          this.spawnAnimeSlashFx(cl.x, cl.z, ang, cl.color, 5.2);
-          this.damageEnemy(target, cl.damage, false, 1.0, '殘影斬!');
+          this.spawnAnimeSlashFx(cl.x, cl.z, ang, cl.color, 4.6);
+          this.damageEnemy(target, cl.damage, { knockback: 0.8, label: '殘影斬', isPassiveChip: true });
         }
       }
       if (cl.life <= 0) {
@@ -1789,61 +2373,57 @@ export class ZeroSecond3DEngine {
     }
   }
 
-  // ==================== FULL PROCEDURAL 3D HERO ANIMATION STATE MACHINE ====================
+  // ==================== PROCEDURAL 3D HERO ANIMATION + OBJECTIVE CHEVRON ====================
   private updateHeroAnimation(dt: number, movedDist: number): void {
     if (!this.heroRig) return;
     const rig = this.heroRig;
     rig.root.position.set(this.px, 0, this.pz);
 
-    // Smooth 3D yaw rotation toward movement/target facing
     const targetYaw = Math.PI / 2 - this.facing;
     const yawDiff = Math.atan2(Math.sin(targetYaw - this.visualYaw), Math.cos(targetYaw - this.visualYaw));
     this.visualYaw += yawDiff * Math.min(1, dt * 18);
 
     const nowSec = performance.now() * 0.001;
-    let pelvisY = 0.64;
+    let pelvisY = 0.66;
     let torsoPitch = 0;
     let torsoYaw = 0;
     let lArmX = 0;
     let rArmX = 0;
-    let lArmZ = 0.14;
-    let rArmZ = -0.14;
+    let lArmZ = 0.16;
+    let rArmZ = -0.16;
     let lLegX = 0;
     let rLegX = 0;
-    let capeX = 0.18 + Math.sin(nowSec * 3.2) * 0.08;
+    let capeX = 0.2 + Math.sin(nowSec * 3.2) * 0.08;
     let extraSpinY = 0;
 
     if (this.dashTimer > 0) {
-      // Aerodynamic Sprint-Dash Lunge!
       pelvisY = 0.56;
       torsoPitch = 0.56;
       lArmX = 0.95;
       rArmX = 0.95;
       lLegX = -0.65;
       rLegX = 0.72;
-      capeX = 1.2;
+      capeX = 1.25;
     } else if (movedDist > 0.01) {
-      // Lively Articulated 3D Running Stride + Boot Dust Puffs!
       this.walkCycle += dt * (this.timeStopActive ? 19 : 15.5);
       const stride = Math.sin(this.walkCycle);
       const lift = Math.abs(Math.cos(this.walkCycle));
-      pelvisY = 0.64 + lift * 0.15;
-      torsoPitch = 0.24;
+      pelvisY = 0.66 + lift * 0.14;
+      torsoPitch = 0.22;
       torsoYaw = stride * 0.18;
-      lLegX = stride * 0.95;
-      rLegX = -stride * 0.95;
-      lArmX = -stride * 0.78;
-      rArmX = stride * 0.78;
-      capeX = 0.58 + Math.sin(this.walkCycle * 2) * 0.18;
+      lLegX = stride * 0.92;
+      rLegX = -stride * 0.92;
+      lArmX = -stride * 0.75;
+      rArmX = stride * 0.75;
+      capeX = 0.6 + Math.sin(this.walkCycle * 2) * 0.18;
 
       this.stepDustCooldown -= dt;
       if (this.stepDustCooldown <= 0) {
-        this.stepDustCooldown = 0.17;
+        this.stepDustCooldown = 0.18;
         this.spawnStepDust(this.px, this.pz);
       }
     } else if (this.timeStopActive) {
-      // Awesome Chrono Levitation Stance during Time Stop!
-      pelvisY = 0.9 + Math.sin(nowSec * 4.5) * 0.08;
+      pelvisY = 0.92 + Math.sin(nowSec * 4.5) * 0.08;
       torsoPitch = -0.06;
       lArmZ = 0.55;
       rArmZ = -0.55;
@@ -1853,13 +2433,11 @@ export class ZeroSecond3DEngine {
       rLegX = -0.18;
       capeX = 0.45 + Math.sin(nowSec * 6) * 0.14;
     } else {
-      // Ready Combat Idle Breathing!
-      pelvisY = 0.64 + Math.sin(nowSec * 3.8) * 0.04;
-      rArmX = -0.55 + Math.sin(nowSec * 3.8) * 0.06;
-      lArmX = -0.32 - Math.sin(nowSec * 3.8) * 0.06;
+      pelvisY = 0.66 + Math.sin(nowSec * 3.8) * 0.04;
+      rArmX = -0.52 + Math.sin(nowSec * 3.8) * 0.06;
+      lArmX = -0.3 - Math.sin(nowSec * 3.8) * 0.06;
     }
 
-    // Layer Active Attack & Choreographed Skill Poses cleanly on top!
     if (this.heroAnimTimer > 0) {
       this.heroAnimTimer = Math.max(0, this.heroAnimTimer - dt);
       const p = 1 - this.heroAnimTimer / Math.max(0.01, this.heroAnimDuration);
@@ -1877,8 +2455,7 @@ export class ZeroSecond3DEngine {
         lArmX = -1.1;
         lArmZ = THREE.MathUtils.lerp(1.2, -0.9, p);
       } else if (this.heroAnim === 'slash3') {
-        // 360° Finisher Spin!
-        pelvisY += Math.sin(p * Math.PI) * 0.72;
+        pelvisY += Math.sin(p * Math.PI) * 0.7;
         extraSpinY = p * Math.PI * 2;
         rArmX = -1.35;
         lArmX = -1.35;
@@ -1896,8 +2473,7 @@ export class ZeroSecond3DEngine {
           rArmX = -1.35;
         }
       } else if (this.heroAnim === 'iaido') {
-        // Dramatic Low Iaido Crouch -> Lightning Draw Finish!
-        pelvisY = p < 0.3 ? 0.42 : THREE.MathUtils.lerp(0.46, 0.64, (p - 0.3) / 0.7);
+        pelvisY = p < 0.3 ? 0.44 : THREE.MathUtils.lerp(0.48, 0.66, (p - 0.3) / 0.7);
         torsoPitch = 0.52;
         torsoYaw = p < 0.25 ? -1.1 : 1.15;
         rArmX = p < 0.25 ? -0.4 : -1.55;
@@ -1905,29 +2481,26 @@ export class ZeroSecond3DEngine {
         lArmX = -0.7;
         capeX = 1.25;
       } else if (this.heroAnim === 'whirlwind') {
-        // High-Speed Airborne 720° Tornado Spin!
-        pelvisY = 1.28 + Math.sin(p * Math.PI) * 0.55;
+        pelvisY = 1.25 + Math.sin(p * Math.PI) * 0.5;
         extraSpinY = p * Math.PI * 6;
         rArmX = -1.5;
         lArmX = -1.5;
         rArmZ = -1.2;
         lArmZ = 1.2;
         capeX = 1.3;
-        // Mid-spin extra damage pulse!
         this.whirlwindTickTimer += dt;
         if (this.whirlwindTickTimer >= 0.24 && !this.timeStopActive) {
           this.whirlwindTickTimer = 0;
-          this.spawnAnimeSlashFx(this.px, this.pz, extraSpinY, this.avatar.accentColor, 8.2);
+          this.spawnAnimeSlashFx(this.px, this.pz, extraSpinY, this.avatar.accentColor, 7.2);
           for (const e of [...this.enemies]) {
-            if (Math.hypot(e.x - this.px, e.z - this.pz) <= 5.8 + e.radius) {
-              this.damageEnemy(e, Math.round(this.getEffectiveWeaponDamage() * 1.15), false, 1.5);
+            if (Math.hypot(e.x - this.px, e.z - this.pz) <= 5.6 + e.radius) {
+              this.damageEnemy(e, Math.round(this.getEffectiveWeaponDamage() * 1.05), { knockback: 1.4, breakPower: 8 });
             }
           }
         }
       } else if (this.heroAnim === 'leap_slam') {
-        // Heroic High Jump Overhead Slam!
         const arc = Math.sin(p * Math.PI);
-        pelvisY = 0.64 + arc * 2.45;
+        pelvisY = 0.66 + arc * 2.35;
         torsoPitch = p < 0.55 ? -0.35 : 0.65;
         rArmX = p < 0.55 ? -2.7 : -0.7;
         lArmX = p < 0.55 ? -2.7 : -0.7;
@@ -1935,7 +2508,7 @@ export class ZeroSecond3DEngine {
         rLegX = 0.55 * arc;
         capeX = 1.35;
       } else if (this.heroAnim === 'cast_overdrive') {
-        pelvisY = 1.05 + Math.sin(p * Math.PI) * 0.45;
+        pelvisY = 1.05 + Math.sin(p * Math.PI) * 0.42;
         torsoPitch = -0.22;
         rArmX = -2.25;
         lArmX = -2.25;
@@ -1966,15 +2539,12 @@ export class ZeroSecond3DEngine {
     if (rig.droneOrbit.visible) rig.droneOrbit.rotation.y += dt * 3.2;
     if (this.equippedPet) {
       const pt = nowSec * 3.8;
-      rig.petContainer.position.set(Math.cos(pt) * 1.6, 1.62 + Math.sin(pt * 2) * 0.18, Math.sin(pt) * 1.6);
+      rig.petContainer.position.set(Math.cos(pt) * 1.65, 1.62 + Math.sin(pt * 2) * 0.18, Math.sin(pt) * 1.65);
       rig.petContainer.rotation.y = -pt;
     }
 
-    // Sleek floor hex guard ring + brief impact shield flash (keeps hero face 100% crisp!)
     rig.guardHexRing.visible = this.guard > 0;
-    if (rig.guardHexRing.visible) {
-      rig.guardHexRing.rotation.z += dt * 1.4;
-    }
+    if (rig.guardHexRing.visible) rig.guardHexRing.rotation.z += dt * 1.4;
     if (this.shieldFlashTimer > 0) {
       this.shieldFlashTimer = Math.max(0, this.shieldFlashTimer - dt);
       rig.shieldFlash.visible = true;
@@ -1985,17 +2555,24 @@ export class ZeroSecond3DEngine {
       rig.shieldFlash.visible = false;
     }
 
-    // 3D Objective Guidance Chevron orbiting hero's feet (NPC Nova -> ZERO Gate -> Boss)
+    // 3D Objective Guidance Chevron: Active Security Node (amber) -> NPC Nova (emerald) -> ZERO Gate (purple) -> Boss (rose)
     let guideTarget: { x: number; z: number; color: number } | null = null;
-    if (this.npcPod && !this.npcPod.rescued) {
-      guideTarget = { x: this.npcPod.x, z: this.npcPod.z, color: 0x34d399 };
+    const aliveNodes = this.securityNodes
+      .filter((n) => !n.destroyed)
+      .sort((a, b) => Math.hypot(a.x - this.px, a.z - this.pz) - Math.hypot(b.x - this.px, b.z - this.pz));
+    if (aliveNodes.length > 0) {
+      guideTarget = { x: aliveNodes[0].x, z: aliveNodes[0].z, color: 0xfb923c };
     } else if (this.zeroGate) {
       guideTarget = { x: this.zeroGate.x, z: this.zeroGate.z, color: 0xe879f9 };
     } else {
       const bossAlive = this.enemies.find((en) => en.kind === 'boss' && en.hp > 0);
       if (bossAlive) guideTarget = { x: bossAlive.x, z: bossAlive.z, color: 0xfb7185 };
+      else if (this.npcPod && !this.npcPod.rescued) {
+        guideTarget = { x: this.npcPod.x, z: this.npcPod.z, color: 0x34d399 };
+      }
     }
-    if (guideTarget && Math.hypot(guideTarget.x - this.px, guideTarget.z - this.pz) >= 6.5) {
+
+    if (guideTarget && Math.hypot(guideTarget.x - this.px, guideTarget.z - this.pz) >= 5.2) {
       rig.guideArrow.visible = true;
       rig.guideArrowMat.color.setHex(guideTarget.color);
       rig.guideArrow.rotation.y = Math.PI / 2 - Math.atan2(guideTarget.z - this.pz, guideTarget.x - this.px);
@@ -2009,17 +2586,17 @@ export class ZeroSecond3DEngine {
   private spawnStepDust(x: number, z: number): void {
     const dust = new THREE.Mesh(
       unitCubeGeo,
-      new THREE.MeshBasicMaterial({ color: 0xcbd5e1, transparent: true, opacity: 0.48 })
+      new THREE.MeshBasicMaterial({ color: 0xcbd5e1, transparent: true, opacity: 0.45 })
     );
-    const s = 0.16 + Math.random() * 0.12;
+    const s = 0.16 + Math.random() * 0.1;
     dust.scale.set(s, s, s);
     dust.position.set(x + (Math.random() - 0.5) * 0.4, 0.12, z + (Math.random() - 0.5) * 0.4);
     this.scene.add(dust);
-    this.fxList.push({ mesh: dust, life: 0.28, maxLife: 0.28, expandRate: 1.8, riseSpeed: 1.2 });
+    this.fxList.push({ mesh: dust, life: 0.26, maxLife: 0.26, expandRate: 1.7, riseSpeed: 1.1 });
   }
 
   private spawnAfterimageAt(x: number, z: number, yaw: number, colorHex: number, life = 0.24): void {
-    const ghost = createHeroAfterimageMesh(colorHex, 0.52);
+    const ghost = createHeroAfterimageMesh(colorHex, 0.48);
     ghost.position.set(x, 0, z);
     ghost.rotation.y = yaw;
     this.scene.add(ghost);
@@ -2028,18 +2605,18 @@ export class ZeroSecond3DEngine {
 
   private spawnSkyBeam(x: number, z: number, colorNum: number, radius: number): void {
     const pillar = new THREE.Mesh(
-      new THREE.CylinderGeometry(radius * 0.72, radius, 16, 12),
+      new THREE.CylinderGeometry(radius * 0.72, radius, 14, 12),
       new THREE.MeshBasicMaterial({
         color: colorNum,
         transparent: true,
-        opacity: 0.88,
+        opacity: 0.78,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       })
     );
-    pillar.position.set(x, 8, z);
+    pillar.position.set(x, 7, z);
     this.scene.add(pillar);
-    this.fxList.push({ mesh: pillar, life: 0.34, maxLife: 0.34 });
+    this.fxList.push({ mesh: pillar, life: 0.3, maxLife: 0.3, maxOpacity: 0.78 });
   }
 
   // ==================== GEAR & CHIPS ====================
@@ -2049,14 +2626,14 @@ export class ZeroSecond3DEngine {
     this.equipGearItem(item);
     this.cleanupPendingLoot();
     soundEngine.play('loot');
-    this.showBanner(`裝備：${item.icon} ${item.name}`, 1.6);
+    this.showBanner(`裝備穿戴：${item.icon} ${item.name}（外觀已同步！）`, 1.8);
     this.emitHud();
   }
 
   public freezePendingGearToVault(): void {
     if (!this.pendingLootItem) return;
     if (!this.npcRescued) {
-      this.showBanner('請先在 LV.3 軍械區救回冷凍師・諾娃解鎖冷凍倉庫！', 2.0);
+      this.showBanner('請先在地城內解救「冷凍師・諾娃」解鎖冷凍倉庫！', 2.0);
       return;
     }
     if (this.frozenCount >= 12) {
@@ -2102,6 +2679,7 @@ export class ZeroSecond3DEngine {
     } else if (item.slot === 'armor') {
       this.equippedArmor = item;
       this.recomputeMaxGuard(true);
+      if (this.heroRig) attachArmorToHeroRig(this.heroRig, item.itemId as ArmorId, item.rarityColorNum);
     } else {
       this.equippedPet = item;
       if (this.heroRig) {
@@ -2133,9 +2711,9 @@ export class ZeroSecond3DEngine {
     const spec = TECH_CHIPS.find((c) => c.id === chipId);
     const lv = this.chipCounts[chipId];
     if (chipId === 'phantom_swords' && lv === 4) {
-      this.showBanner('🔥 萬劍覺醒！LV.4 幻影飛劍進化為金紅追蹤貫穿劍雨！', 2.6);
+      this.showBanner('🔥 萬劍覺醒！LV.4 幻影飛劍進化為金紅追蹤貫穿劍雨！', 2.4);
     } else {
-      this.showBanner(`⚡ 習得技能：${spec ? `${spec.icon} ${spec.name} LV.${lv}` : chipId}`, 1.6);
+      this.showBanner(`⚡ 習得技能：${spec ? `${spec.icon} ${spec.name} LV.${lv}` : chipId}`, 1.5);
     }
     this.emitHud();
   }
@@ -2161,6 +2739,7 @@ export class ZeroSecond3DEngine {
   }
 
   private applyChronoLighting(frozen: boolean): void {
+    const biome = this.dungeonPlan.biome;
     if (frozen) {
       this.scene.background = new THREE.Color(0x0f0b24);
       this.scene.fog = new THREE.Fog(0x0f0b24, 30, 68);
@@ -2173,10 +2752,11 @@ export class ZeroSecond3DEngine {
         this.heroRig.unfreezeChargeRing.visible = true;
       }
     } else {
-      this.scene.background = new THREE.Color(0x050811);
-      this.scene.fog = new THREE.Fog(0x050811, 38, 86);
-      this.hemiLight.color.setHex(0xcffafe);
-      this.hemiLight.intensity = 1.42;
+      this.scene.background = new THREE.Color(biome.bgHex);
+      this.scene.fog = new THREE.Fog(biome.fogHex, 38, 86);
+      this.hemiLight.color.setHex(biome.hemiSky);
+      this.hemiLight.groundColor.setHex(biome.hemiGround);
+      this.hemiLight.intensity = 1.44;
       this.dirLight.color.setHex(0xfffbeb);
       this.dirLight.intensity = 1.55;
       if (this.heroRig) {
@@ -2213,6 +2793,16 @@ export class ZeroSecond3DEngine {
       if (this.bannerTimer <= 0) this.bannerText = null;
     }
     if (this.invulnTimer > 0) this.invulnTimer -= dt;
+    if (this.perfectDodgeCooldown > 0) this.perfectDodgeCooldown = Math.max(0, this.perfectDodgeCooldown - dt);
+    if (this.sakuraParryTimer > 0) this.sakuraParryTimer = Math.max(0, this.sakuraParryTimer - dt);
+    if (this.gildedOverclockTimer > 0) this.gildedOverclockTimer = Math.max(0, this.gildedOverclockTimer - dt);
+    if (this.gildedReloadTimer > 0) {
+      this.gildedReloadTimer -= dt;
+      if (this.gildedReloadTimer <= 0) {
+        this.gildedAmmo = 6;
+        soundEngine.play('pickup', 1.15);
+      }
+    }
     if (this.dashCooldown > 0) this.dashCooldown = Math.max(0, this.dashCooldown - dt);
     if (this.skill1Cd > 0) this.skill1Cd = Math.max(0, this.skill1Cd - dt);
     if (this.skill2Cd > 0) this.skill2Cd = Math.max(0, this.skill2Cd - dt);
@@ -2238,8 +2828,8 @@ export class ZeroSecond3DEngine {
       }
     } else {
       const petRecharge = this.equippedPet ? PETS[this.equippedPet.itemId as PetId]?.stopRechargeBonus || 0 : 0;
-      const comboBonus = Math.min(5, this.comboCount * 0.15);
-      const recharge = 9.5 + this.metaLevels.stopGaugeLevel * 1.1 + petRecharge + comboBonus;
+      const comboBonus = Math.min(5, this.comboCount * 0.14);
+      const recharge = 9.0 + this.metaLevels.stopGaugeLevel * 1.1 + petRecharge + comboBonus;
       this.timeStopGauge = Math.min(100, this.timeStopGauge + recharge * dt);
 
       this.timeRemaining -= dt;
@@ -2250,7 +2840,7 @@ export class ZeroSecond3DEngine {
       }
     }
 
-    // Movement & Free Dash
+    // Movement & Dash
     const rapidSpd = 1 + (this.chipCounts.rapid_trigger || 0) * 0.1;
     const speedBonus = (1 + this.getTotalAffix('moveSpeedPct')) * rapidSpd;
     let moveSpeed = this.avatar.moveSpeed * speedBonus * (this.timeStopActive ? 1.32 : 1.0);
@@ -2281,9 +2871,9 @@ export class ZeroSecond3DEngine {
     const movedDist = Math.hypot(nextPos.x - this.px, nextPos.z - this.pz);
     this.px = nextPos.x;
     this.pz = nextPos.z;
-    this.updateCurrentZone();
+    this.updateCurrentRoom();
 
-    // Time-Stop Delayed Slash Marks: dashing or weaving past frozen enemies etches glowing 3D X-marks!
+    // Time-Stop Delayed Slash Marks!
     if (this.timeStopActive) {
       for (const e of this.enemies) {
         if (e.hp <= 0) continue;
@@ -2294,6 +2884,7 @@ export class ZeroSecond3DEngine {
           e.markCooldown = 0.38;
           this.unfreezeCharge = Math.min(100, this.unfreezeCharge + 10);
           soundEngine.play('mark', 1 + e.slashMarks * 0.09);
+          if (this.avatar.id === 'sakura') this.sakuraFocus = Math.min(5, this.sakuraFocus + 1);
           if (!e.slashMarkMesh) {
             e.slashMarkMesh = createSlashMarkMesh(this.avatar.accentColor);
             e.slashMarkMesh.position.set(0, e.kind === 'boss' ? 2.2 : 1.35, 0);
@@ -2310,12 +2901,13 @@ export class ZeroSecond3DEngine {
     const weaponSpec = WEAPONS[this.equippedWeapon.itemId as WeaponId] || WEAPONS.chrono_twinblade;
     if (!this.timeStopActive) {
       this.attackTimer -= dt * 1000;
+      const nodeTarget = this.findNearestSecurityNode(this.px, this.pz, weaponSpec.range + 1.5);
       if (this.manualAim) {
         this.facing = Math.atan2(this.manualAimWorldZ - this.pz, this.manualAimWorldX - this.px);
         const nearThreat = this.findNearestEnemy(this.px, this.pz, weaponSpec.range + 6);
-        if (this.attackTimer <= 0 && nearThreat) {
+        if (this.attackTimer <= 0 && (nearThreat || nodeTarget)) {
           this.attackTimer = this.getEffectiveAttackCooldownMs();
-          this.performWeaponAttack(nearThreat);
+          this.performWeaponAttack(nearThreat, nodeTarget);
         }
       } else {
         const target = this.findNearestEnemy(this.px, this.pz, weaponSpec.range + 1.4);
@@ -2326,14 +2918,17 @@ export class ZeroSecond3DEngine {
           }
           if (this.attackTimer <= 0 && Math.hypot(target.x - this.px, target.z - this.pz) <= weaponSpec.range + target.radius) {
             this.attackTimer = this.getEffectiveAttackCooldownMs();
-            this.performWeaponAttack(target);
+            this.performWeaponAttack(target, nodeTarget);
           }
+        } else if (nodeTarget && this.attackTimer <= 0) {
+          this.facing = Math.atan2(nodeTarget.z - this.pz, nodeTarget.x - this.px);
+          this.attackTimer = this.getEffectiveAttackCooldownMs();
+          this.performWeaponAttack(null, nodeTarget);
         }
       }
       this.updateCompanionPet(dt);
     }
 
-    // Update Articulated 3D Hero Skeleton Pose!
     this.updateHeroAnimation(dt, movedDist);
     this.updateActiveSkillModules(dt);
     this.updateSpecialEntities(dt);
@@ -2344,9 +2939,9 @@ export class ZeroSecond3DEngine {
 
     if (!this.timeStopActive) {
       this.zoneRespawnTimer += dt;
-      if (this.zoneRespawnTimer >= 4.0) {
+      if (this.zoneRespawnTimer >= 5.2) {
         this.zoneRespawnTimer = 0;
-        this.maintainZonePatrols();
+        this.maintainRoomPatrols();
       }
     }
 
@@ -2369,42 +2964,43 @@ export class ZeroSecond3DEngine {
     }
   }
 
-  private updateCurrentZone(): void {
-    for (const z of MAP_ZONES) {
-      if (Math.abs(this.px - z.cx) <= z.halfW && Math.abs(this.pz - z.cz) <= z.halfD) {
-        if (this.currentZone.id !== z.id) {
-          this.currentZone = z;
-          this.highestZoneLevelReached = Math.max(this.highestZoneLevelReached, z.recommendedLevel);
-          const warn = z.recommendedLevel > this.level + 2 ? ' ⚠️ 高危越級區！' : '';
-          this.showBanner(`進入 ${z.name}${warn}`, 1.7);
+  private updateCurrentRoom(): void {
+    for (const r of this.dungeonPlan.rooms) {
+      if (Math.abs(this.px - r.cx) <= r.halfW && Math.abs(this.pz - r.cz) <= r.halfD) {
+        if (this.currentRoom.id !== r.id) {
+          this.currentRoom = r;
+          this.highestZoneLevelReached = Math.max(this.highestZoneLevelReached, r.zoneLevel);
+          if (r.role === 'boss') {
+            this.showBanner(`⚠️ ${this.dungeonPlan.bossSpec.name}：${this.dungeonPlan.bossSpec.mechanicHint}`, 3.2);
+          } else {
+            this.showBanner(`進入 ${r.name}`, 1.6);
+          }
         }
         return;
       }
     }
   }
 
-  private maintainZonePatrols(): void {
+  private maintainRoomPatrols(): void {
     if (this.enemies.length >= 22) return;
-    const z = this.currentZone;
-    if (z.id === 'boss') return;
-    const inZone = this.enemies.filter((e) => e.zoneId === z.id).length;
-    if (inZone < 4) {
-      const pool: EnemyEntity['kind'][] =
-        z.id === 'east'
-          ? ['goldbot', 'carrier', 'crusher']
-          : z.id === 'north'
-            ? ['sniper', 'carrier', 'crusher']
-            : z.id === 'west'
-              ? ['striker', 'sniper', 'crusher']
-              : ['striker', 'striker', 'sniper'];
+    const r = this.currentRoom;
+    if (r.role === 'boss') return;
+    const inRoom = this.enemies.filter((e) => e.roomId === r.id).length;
+    if (inRoom < 3) {
+      const pool: EnemyKind[] =
+        r.role === 'vault'
+          ? ['goldbot', 'vanguard', 'prism']
+          : r.role === 'node'
+            ? ['vanguard', 'assassin', 'leech', 'splitter']
+            : ['striker', 'sniper', 'vanguard', 'assassin', 'splitter'];
       const kind = pool[Math.floor(Math.random() * pool.length)];
-      let sx = z.cx + (Math.random() - 0.5) * 14;
-      let sz = z.cz + (Math.random() - 0.5) * 14;
-      if (Math.hypot(sx - this.px, sz - this.pz) < 6.5) {
-        sx = z.cx + (this.px > z.cx ? -6.5 : 6.5);
-        sz = z.cz + (this.pz > z.cz ? -6.5 : 6.5);
+      let sx = r.cx + (Math.random() - 0.5) * 12;
+      let sz = r.cz + (Math.random() - 0.5) * 12;
+      if (Math.hypot(sx - this.px, sz - this.pz) < 6.0) {
+        sx = r.cx + (this.px > r.cx ? -6.0 : 6.0);
+        sz = r.cz + (this.pz > r.cz ? -6.0 : 6.0);
       }
-      this.spawnEnemyInZone(kind, z.id, z.recommendedLevel, sx, sz);
+      this.spawnEnemyInRoom(kind, r.id, r.zoneLevel, sx, sz);
     }
   }
 
@@ -2417,17 +3013,17 @@ export class ZeroSecond3DEngine {
     if (this.petAttackTimer <= 0) {
       const t = this.findNearestEnemy(this.px, this.pz, 10.5);
       if (t) {
-        this.petAttackTimer = 0.7;
+        this.petAttackTimer = 0.78;
         const a = Math.atan2(t.z - this.pz, t.x - this.px);
         const dmg = Math.round(this.equippedPet.baseValue * (1 + this.metaLevels.damageLevel * 0.12));
-        this.spawnPlayerBullet(a, dmg, 24, petSpec.color, false, false, true, 0);
+        this.spawnPlayerBulletAt(this.px, this.pz, a, dmg, 24, petSpec.color, false, false, true, 0);
       }
     }
 
     if (petSpec.id === 'bounty_bot') {
       this.petGoldTimer -= dt;
       if (this.petGoldTimer <= 0) {
-        this.petGoldTimer = 4.5;
+        this.petGoldTimer = 4.8;
         const t = this.findNearestEnemy(this.px, this.pz, 10);
         if (t) this.spawnPickup(t.x, t.z, 'gold', Math.round(12 * this.getGoldMultiplier()));
       }
@@ -2441,10 +3037,10 @@ export class ZeroSecond3DEngine {
         cr.hp -= 1;
         if (cr.hp <= 0) {
           soundEngine.play('shatter');
-          this.spawnRingFx(cr.x, cr.z, 0x22d3ee, 2.5, 0.28);
+          this.spawnRingFx(cr.x, cr.z, 0x22d3ee, 2.4, 0.26);
           this.spawnPickup(cr.x + 0.3, cr.z, 'gold', Math.round(16 * this.getGoldMultiplier()));
           this.spawnPickup(cr.x - 0.3, cr.z, 'xp', 20);
-          this.spawnPickup(cr.x, cr.z + 0.3, 'time', 2.0 * this.getTimeBonusMultiplier());
+          this.spawnPickup(cr.x, cr.z + 0.3, 'time', 1.8 * this.getTimeBonusMultiplier());
           this.scene.remove(cr.mesh);
           this.disposeObject3D(cr.mesh);
           this.crates.splice(i, 1);
@@ -2466,10 +3062,10 @@ export class ZeroSecond3DEngine {
         this.npcPod.labelEl.remove();
         this.npcPod = null;
         soundEngine.play('revive');
-        this.spawnRingFx(this.px, this.pz, 0x34d399, 8.5, 0.55);
-        this.timeRemaining = Math.min(99.9, this.timeRemaining + 8.0);
+        this.spawnRingFx(this.px, this.pz, 0x34d399, 8.0, 0.52);
+        this.addTime(8.0);
         this.spawnFloatingText(this.px, 2.8, this.pz, '🎉 救出冷凍師・諾娃 (+8.0s)!', '#34d399', 'time');
-        this.showBanner('❄️ 基地冷凍裝備庫已永久解鎖！神裝可冷凍回基地轉永久！', 3.2);
+        this.showBanner('❄️ 基地冷凍裝備庫已永久解鎖！點左上裝備欄隨時檢視／冷凍神裝！', 3.2);
         this.callbacks.onNpcRescued();
         this.emitHud();
         return;
@@ -2484,10 +3080,10 @@ export class ZeroSecond3DEngine {
         this.disposeObject3D(c.mesh);
         c.labelEl.remove();
         soundEngine.play('loot');
-        this.spawnRingFx(c.x, c.z, c.tier === 'legendary' ? 0xfacc15 : 0x38bdf8, 4.5, 0.4);
+        this.spawnRingFx(c.x, c.z, c.tier === 'legendary' ? 0xfacc15 : 0x38bdf8, 4.2, 0.36);
 
-        const timeGain = (c.tier === 'legendary' ? 6.5 : c.tier === 'gold' ? 4.5 : 3.0) * this.getTimeBonusMultiplier();
-        this.timeRemaining = Math.min(99.9, this.timeRemaining + timeGain);
+        const timeGain = (c.tier === 'legendary' ? 5.5 : c.tier === 'gold' ? 4.0 : 2.8) * this.getTimeBonusMultiplier();
+        this.addTime(timeGain);
         this.guard = Math.min(this.maxGuard, this.guard + 1);
         this.gold += Math.round((c.tier === 'legendary' ? 55 : c.tier === 'gold' ? 30 : 18) * this.getGoldMultiplier());
         this.spawnFloatingText(c.x, 2.6, c.z, `寶箱 +${timeGain.toFixed(1)}s`, '#34d399', 'time');
@@ -2526,7 +3122,7 @@ export class ZeroSecond3DEngine {
     this.callbacks.onGearLootPrompt(item, current, this.getSalvageValue(item), this.npcRescued, this.frozenCount);
   }
 
-  // ==================== WEAPONS & 3-HIT COMBO ATTACKS ====================
+  // ==================== WEAPONS, CLASS ATTACK LOOPS & 3-HIT COMBO ====================
   private spawnAnimeSlashFx(x: number, z: number, angle: number, colorNum: number, size: number): void {
     const tex = getAnimeSlashTexture(colorNum);
     const mesh = new THREE.Mesh(
@@ -2534,7 +3130,7 @@ export class ZeroSecond3DEngine {
       new THREE.MeshBasicMaterial({
         map: tex,
         transparent: true,
-        opacity: 0.96,
+        opacity: 0.78,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         side: THREE.DoubleSide,
@@ -2546,10 +3142,11 @@ export class ZeroSecond3DEngine {
     this.scene.add(mesh);
     this.fxList.push({
       mesh,
-      life: 0.22,
-      maxLife: 0.22,
-      expandRate: 1.5,
-      spinZ: this.comboStep % 2 === 0 ? 5.2 : -5.2,
+      life: 0.2,
+      maxLife: 0.2,
+      expandRate: 1.35,
+      spinZ: this.comboStep % 2 === 0 ? 5.0 : -5.0,
+      maxOpacity: 0.78,
     });
   }
 
@@ -2560,29 +3157,40 @@ export class ZeroSecond3DEngine {
     const ang = Math.atan2(dz, dx);
     const beam = new THREE.Mesh(
       unitCubeGeo,
-      new THREE.MeshBasicMaterial({ color: colorNum, transparent: true, opacity: 0.95 })
+      new THREE.MeshBasicMaterial({ color: colorNum, transparent: true, opacity: 0.9 })
     );
-    beam.scale.set(len, 0.22, 0.28);
+    beam.scale.set(len, 0.2, 0.24);
     beam.position.set((x1 + x2) / 2, 1.05, (z1 + z2) / 2);
     beam.rotation.y = -ang;
     this.scene.add(beam);
-    this.fxList.push({ mesh: beam, life: 0.22, maxLife: 0.22 });
+    this.fxList.push({ mesh: beam, life: 0.2, maxLife: 0.2, maxOpacity: 0.9 });
   }
 
-  private performWeaponAttack(target: EnemyEntity): void {
+  private performWeaponAttack(target: EnemyEntity | null, nodeTarget: SecurityNode3D | null): void {
     const spec = WEAPONS[this.equippedWeapon.itemId as WeaponId] || WEAPONS.chrono_twinblade;
     const baseDmg = this.getEffectiveWeaponDamage();
     const critChance = 0.16 + this.getTotalAffix('critPct');
-    const critMult = 1.8;
+    const critMult = 1.85;
     const waveLv = this.chipCounts.sakura_waves || 0;
+
+    // Gilded Gunslinger 6-Chamber Revolver Mechanics!
+    let gildedSixthShot = false;
+    if (this.avatar.id === 'gilded') {
+      if (this.gildedReloadTimer > 0) return; // Waiting for slow auto-reload (player should Dash to Tactical Reload!)
+      this.gildedAmmo -= 1;
+      if (this.gildedAmmo <= 0) {
+        gildedSixthShot = true;
+        this.gildedReloadTimer = 0.72;
+        this.spawnFloatingText(this.px, 2.5, this.pz, '🔫 第6發黃金貫穿！（衝刺秒裝填）', '#facc15', 'gold');
+      }
+    }
 
     this.comboStep = (this.comboStep + 1) % 3;
 
-    // Fire piercing Sakura Energy Waves if module unlocked!
     if (waveLv > 0) {
-      for (let i = 0; i < waveLv; i += 1) {
-        const spread = (i - (waveLv - 1) / 2) * 0.24;
-        this.spawnPlayerBullet(this.facing + spread, Math.round(baseDmg * 0.95), 22, 0xf472b6, false, true, false, 0);
+      for (let i = 0; i < Math.min(3, waveLv); i += 1) {
+        const spread = (i - (Math.min(3, waveLv) - 1) / 2) * 0.24;
+        this.spawnPlayerBulletAt(this.px, this.pz, this.facing + spread, Math.round(baseDmg * 0.65), 22, 0xf472b6, false, true, false, 0);
       }
     }
 
@@ -2590,13 +3198,20 @@ export class ZeroSecond3DEngine {
       const isHeavy = spec.id === 'breaker_greatsword';
       soundEngine.play(isHeavy ? 'heavySlam' : 'slash');
 
-      // Trigger distinct 3-hit choreographed 3D skeletal slash pose!
+      // Sakura Samurai crisp forward step-lunge on melee attacks!
+      if (this.avatar.id === 'sakura' && target && Math.hypot(target.x - this.px, target.z - this.pz) > 1.8) {
+        const step = this.stepWithCollisions(this.px, this.pz, Math.cos(this.facing) * 0.65, Math.sin(this.facing) * 0.65);
+        this.px = step.x;
+        this.pz = step.z;
+      }
+
       if (this.heroAnim === 'none' || this.heroAnim.startsWith('slash')) {
         this.playHeroAnim(this.comboStep === 0 ? 'slash1' : this.comboStep === 1 ? 'slash2' : 'slash3', this.comboStep === 2 ? 0.34 : 0.24);
       }
 
-      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, spec.color, spec.range * (this.comboStep === 2 ? 2.25 : 1.9));
+      this.spawnAnimeSlashFx(this.px, this.pz, this.facing, spec.color, spec.range * (this.comboStep === 2 ? 2.0 : 1.7));
       this.damageCratesInRadius(this.px, this.pz, spec.range);
+      if (nodeTarget) this.damageSecurityNodesInRadius(this.px, this.pz, spec.range + 0.6, Math.round(baseDmg * (this.comboStep === 2 ? 1.45 : 1.0)));
 
       let hitAny = false;
       for (const e of [...this.enemies]) {
@@ -2605,23 +3220,34 @@ export class ZeroSecond3DEngine {
           const ang = Math.atan2(e.z - this.pz, e.x - this.px);
           const diff = Math.abs(Math.atan2(Math.sin(ang - this.facing), Math.cos(ang - this.facing)));
           if (this.comboStep === 2 || diff <= spec.arcRad * 0.65 || dist < 2.2) {
-            const isCrit = Math.random() < critChance || this.comboStep === 2;
-            const dmg = Math.round(baseDmg * (this.comboStep === 2 ? 1.35 : 1) * (isCrit ? critMult : 1));
+            const behind = this.isBehindEnemy(e);
+            const isCrit = Math.random() < critChance || this.comboStep === 2 || behind || gildedSixthShot;
+            const dmg = Math.round(
+              baseDmg * (this.comboStep === 2 ? 1.38 : 1.0) * (behind ? 1.45 : 1.0) * (gildedSixthShot ? 2.1 : 1.0) * (isCrit ? critMult : 1.0)
+            );
             if (spec.id === 'sakura_katana') e.bleedStacks = Math.min(25, e.bleedStacks + 1);
-            this.applyHitToEnemy(e, dmg, isCrit, isHeavy ? 3.8 : 1.8);
+            if (this.avatar.id === 'sakura' && (behind || this.comboStep === 2)) {
+              this.sakuraFocus = Math.min(5, this.sakuraFocus + 1);
+            }
+            if (this.avatar.id === 'hacker') this.applyTrojanStack(e, 1);
+            this.applyHitToEnemy(e, dmg, {
+              isCrit,
+              knockback: isHeavy ? 3.5 : 1.6,
+              label: behind ? '背擊暴傷!' : gildedSixthShot ? '黃金第6擊!' : undefined,
+              ignoreShield: gildedSixthShot || (this.comboStep === 2 && isHeavy),
+              breakPower: behind ? 14 : this.comboStep === 2 ? 9 : 4,
+            });
             hitAny = true;
           }
         }
       }
       if (hitAny && (isHeavy || this.comboStep === 2)) {
-        this.triggerHitstop(isHeavy ? 0.045 : 0.025);
-        this.triggerShake(0.11, isHeavy ? 0.22 : 0.11);
-        if (this.comboStep === 2) {
-          this.cameraZoomPunch = Math.max(this.cameraZoomPunch, 0.11);
-        }
+        this.triggerHitstop(isHeavy ? 0.04 : 0.025);
+        this.triggerShake(0.1, isHeavy ? 0.2 : 0.1);
+        if (this.comboStep === 2) this.cameraZoomPunch = Math.max(this.cameraZoomPunch, 0.09);
       }
       if (spec.id === 'chrono_twinblade' && this.comboStep === 2) {
-        this.spawnPlayerBullet(this.facing, Math.round(baseDmg * 0.9), 21, spec.color, true, true, false, 0);
+        this.spawnPlayerBulletAt(this.px, this.pz, this.facing, Math.round(baseDmg * 0.9), 21, spec.color, true, true, false, 0);
       }
       return;
     }
@@ -2631,16 +3257,23 @@ export class ZeroSecond3DEngine {
       if (this.heroAnim === 'none' || this.heroAnim.startsWith('slash')) {
         this.playHeroAnim(this.comboStep % 2 === 0 ? 'slash1' : 'slash2', 0.24);
       }
+      if (nodeTarget) this.damageSecurityNodesInRadius(this.px, this.pz, spec.range + 1.0, baseDmg);
       const hitList = [...this.enemies]
         .filter((e) => Math.hypot(e.x - this.px, e.z - this.pz) <= spec.range + e.radius)
         .sort((a, b) => Math.hypot(a.x - this.px, a.z - this.pz) - Math.hypot(b.x - this.px, b.z - this.pz))
-        .slice(0, 3 + waveLv);
+        .slice(0, 3 + Math.min(2, waveLv));
       let prevX = this.px;
       let prevZ = this.pz;
       for (const e of hitList) {
         this.spawnLightningArc(prevX, prevZ, e.x, e.z, spec.color);
-        const isCrit = Math.random() < critChance;
-        this.applyHitToEnemy(e, Math.round(baseDmg * (isCrit ? critMult : 1)), isCrit, 1.2);
+        if (this.avatar.id === 'hacker') this.applyTrojanStack(e, 1);
+        const isCrit = Math.random() < critChance || gildedSixthShot;
+        this.applyHitToEnemy(e, Math.round(baseDmg * (gildedSixthShot ? 2.1 : 1) * (isCrit ? critMult : 1)), {
+          isCrit,
+          knockback: 1.0,
+          ignoreShield: gildedSixthShot,
+          breakPower: 6,
+        });
         prevX = e.x;
         prevZ = e.z;
       }
@@ -2655,11 +3288,19 @@ export class ZeroSecond3DEngine {
       const dirZ = Math.sin(this.facing);
       const endX = this.px + dirX * spec.range;
       const endZ = this.pz + dirZ * spec.range;
-      this.spawnLightningArc(this.px, this.pz, endX, endZ, 0x38bdf8);
+      this.spawnLightningArc(this.px, this.pz, endX, endZ, gildedSixthShot ? 0xfacc15 : 0x38bdf8);
+      if (nodeTarget) this.damageSecurityNodesInRadius(nodeTarget.x, nodeTarget.z, 2.0, Math.round(baseDmg * 1.25));
       for (const e of [...this.enemies]) {
         if (this.pointToSegmentDist(e.x, e.z, this.px, this.pz, endX, endZ) <= e.radius + 0.85) {
-          const isCrit = Math.random() < critChance;
-          this.applyHitToEnemy(e, Math.round(baseDmg * (isCrit ? critMult : 1)), isCrit, 2.2);
+          if (this.avatar.id === 'hacker') this.applyTrojanStack(e, 1);
+          const isCrit = Math.random() < critChance || gildedSixthShot;
+          this.applyHitToEnemy(e, Math.round(baseDmg * (gildedSixthShot ? 2.3 : 1) * (isCrit ? critMult : 1)), {
+            isCrit,
+            knockback: 2.0,
+            label: gildedSixthShot ? '🔫 黃金磁軌貫穿!' : undefined,
+            ignoreShield: gildedSixthShot,
+            breakPower: gildedSixthShot ? 18 : 7,
+          });
         }
       }
       this.triggerShake(0.08, 0.12);
@@ -2670,24 +3311,37 @@ export class ZeroSecond3DEngine {
     this.shootHandToggle = !this.shootHandToggle;
     if (this.heroAnim === 'none' || this.heroAnim === 'shoot') this.playHeroAnim('shoot', 0.18);
     const totalShots = (spec.id === 'frost_drones' ? 3 : spec.id === 'gilded_pistols' ? 2 : 1) + (this.comboStep === 2 ? 1 : 0);
-    const aimBase = this.manualAim ? this.facing : Math.atan2(target.z - this.pz, target.x - this.px);
+    const aimBase = this.manualAim
+      ? this.facing
+      : target
+        ? Math.atan2(target.z - this.pz, target.x - this.px)
+        : nodeTarget
+          ? Math.atan2(nodeTarget.z - this.pz, nodeTarget.x - this.px)
+          : this.facing;
     for (let i = 0; i < totalShots; i += 1) {
       const spread = totalShots === 1 ? 0 : (i - (totalShots - 1) / 2) * 0.13;
-      const isCrit = Math.random() < critChance;
-      this.spawnPlayerBullet(
+      const isCrit = Math.random() < critChance || gildedSixthShot;
+      this.spawnPlayerBulletAt(
+        this.px,
+        this.pz,
         aimBase + spread,
-        Math.round(baseDmg * (isCrit ? critMult : 1)),
-        25,
-        spec.color,
+        Math.round(baseDmg * (gildedSixthShot ? 2.3 : 1) * (isCrit ? critMult : 1)),
+        gildedSixthShot ? 30 : 25,
+        gildedSixthShot ? 0xfacc15 : spec.color,
         isCrit,
-        this.comboStep === 2,
+        this.comboStep === 2 || gildedSixthShot,
         spec.id === 'frost_drones',
-        0
+        0,
+        gildedSixthShot,
+        gildedSixthShot ? 16 : 4,
+        gildedSixthShot ? '🔫 黃金第6發!' : undefined
       );
     }
   }
 
-  private spawnPlayerBullet(
+  private spawnPlayerBulletAt(
+    ox: number,
+    oz: number,
     angle: number,
     damage: number,
     speed: number,
@@ -2695,12 +3349,15 @@ export class ZeroSecond3DEngine {
     isCrit: boolean,
     pierce: boolean,
     homing: boolean,
-    aoeRadius: number
+    aoeRadius: number,
+    ignoreShield = false,
+    breakPower = 4,
+    label?: string
   ): void {
     const mesh = new THREE.Mesh(unitCubeGeo, new THREE.MeshBasicMaterial({ color: isCrit ? 0xfef08a : color }));
-    mesh.scale.set(0.8, 0.24, 0.26);
-    const sx = this.px + Math.cos(angle) * 0.9;
-    const sz = this.pz + Math.sin(angle) * 0.9;
+    mesh.scale.set(ignoreShield ? 1.15 : 0.8, 0.24, 0.26);
+    const sx = ox + Math.cos(angle) * 0.85;
+    const sz = oz + Math.sin(angle) * 0.85;
     mesh.position.set(sx, 1.05, sz);
     mesh.rotation.y = -angle;
     this.scene.add(mesh);
@@ -2715,43 +3372,57 @@ export class ZeroSecond3DEngine {
       vz: Math.sin(angle) * speed,
       damage,
       radius: 0.52,
-      life: 1.2,
+      life: 1.25,
       isCrit,
       hitIds: new Set<number>(),
       pierce,
       homing,
       aoeRadius,
       color,
+      ignoreShield,
+      breakPower,
+      label,
     });
   }
 
-  // ==================== ENEMIES & BULLETS ====================
-  private spawnEnemyInZone(
-    kind: EnemyEntity['kind'],
-    zoneId: ZoneId,
-    zoneLevel: number,
-    x: number,
-    z: number
-  ): void {
-    const rig = createEnemyVoxelRig(kind);
+  // ==================== 10 ENEMY TYPES + 4 ROTATING FLOOR BOSSES ====================
+  private spawnEnemyInRoom(kind: EnemyKind, roomId: string, zoneLevel: number, x: number, z: number): void {
+    const bossId = this.dungeonPlan.bossSpec.id;
+    const rig = createEnemyVoxelRig(kind, bossId);
     rig.root.position.set(x, 0, z);
     this.scene.add(rig.root);
 
-    const lvScale = 1 + (zoneLevel - 1) * 0.26 + this.zeroDepth * 0.6;
+    // Properly scaled exponential HP curve so high ZERO layers demand real tactics & skill usage!
+    const depthMult = Math.pow(1.34, this.zeroDepth);
+    const lvScale = (1 + (zoneLevel - 1) * 0.28) * depthMult;
     const stats: Record<
-      EnemyEntity['kind'],
+      EnemyKind,
       { hp: number; speed: number; radius: number; score: number; gold: number; time: number; xp: number }
     > = {
-      striker: { hp: 74, speed: 4.5, radius: 0.78, score: 85, gold: 10, time: 1.6, xp: 18 },
-      sniper: { hp: 88, speed: 2.9, radius: 0.85, score: 120, gold: 12, time: 2.0, xp: 24 },
-      crusher: { hp: 195, speed: 2.6, radius: 1.18, score: 220, gold: 22, time: 3.4, xp: 38 },
-      carrier: { hp: 155, speed: 2.4, radius: 1.05, score: 195, gold: 20, time: 3.0, xp: 34 },
-      goldbot: { hp: 175, speed: 3.1, radius: 1.05, score: 260, gold: 48, time: 3.2, xp: 40 },
-      boss: { hp: 960, speed: 3.4, radius: 1.95, score: 2800, gold: 180, time: 18.0, xp: 190 },
+      striker: { hp: 82, speed: 4.7, radius: 0.78, score: 90, gold: 10, time: 1.5, xp: 18 },
+      sniper: { hp: 96, speed: 3.0, radius: 0.85, score: 125, gold: 12, time: 1.9, xp: 24 },
+      vanguard: { hp: 210, speed: 2.8, radius: 1.12, score: 240, gold: 24, time: 3.2, xp: 40 },
+      assassin: { hp: 115, speed: 5.5, radius: 0.82, score: 200, gold: 20, time: 2.6, xp: 34 },
+      prism: { hp: 145, speed: 1.2, radius: 0.95, score: 210, gold: 22, time: 2.8, xp: 36 },
+      leech: { hp: 130, speed: 3.6, radius: 0.88, score: 230, gold: 24, time: 3.6, xp: 38 },
+      splitter: { hp: 165, speed: 3.2, radius: 1.0, score: 205, gold: 20, time: 2.6, xp: 34 },
+      crusher: { hp: 235, speed: 2.7, radius: 1.18, score: 245, gold: 24, time: 3.2, xp: 40 },
+      carrier: { hp: 180, speed: 2.5, radius: 1.05, score: 215, gold: 22, time: 2.9, xp: 36 },
+      goldbot: { hp: 200, speed: 3.2, radius: 1.05, score: 280, gold: 52, time: 3.0, xp: 42 },
+      boss: {
+        hp: Math.round(1350 * this.dungeonPlan.bossSpec.hpMult),
+        speed: this.dungeonPlan.bossSpec.speed,
+        radius: 2.05,
+        score: 3200,
+        gold: 200,
+        time: 16.0,
+        xp: 220,
+      },
     };
 
     const st = stats[kind];
     const maxHp = Math.round(st.hp * lvScale);
+    const hasFrontShield = kind === 'vanguard' || (kind === 'boss' && bossId === 'titan');
 
     const hpEl = document.createElement('div');
     hpEl.className = 'enemy-hp-mini';
@@ -2761,14 +3432,24 @@ export class ZeroSecond3DEngine {
 
     const tagEl = document.createElement('div');
     tagEl.className = 'enemy-lv-tag';
-    tagEl.textContent = kind === 'boss' ? 'BOSS' : `LV.${zoneLevel}`;
+    tagEl.textContent =
+      kind === 'vanguard'
+        ? '🛡️ 舉盾・繞背'
+        : kind === 'leech'
+          ? '⏳ 噬時機'
+          : kind === 'assassin'
+            ? '⚡ 刺客'
+            : kind === 'prism'
+              ? '🔺 雷射塔'
+              : `LV.${zoneLevel}`;
     tagEl.style.display = 'none';
     this.overlayLayer.appendChild(tagEl);
 
     this.enemies.push({
       id: this.nextEntityId++,
       kind,
-      zoneId,
+      bossId,
+      roomId,
       zoneLevel,
       rig,
       x,
@@ -2782,15 +3463,22 @@ export class ZeroSecond3DEngine {
       speed: st.speed,
       state: 'chase',
       stateTimer: 0,
-      attackCooldown: 1.0 + Math.random() * 1.1,
+      attackCooldown: 0.9 + Math.random() * 1.1,
       bossPhaseIdx: 0,
       bossPhase2: false,
+      hasFrontShield,
+      frontShieldBroken: false,
+      breakValue: 0,
+      brokenTimer: 0,
+      stunTimer: 0,
+      trojanStacks: 0,
       slashMarks: 0,
       slashMarkMesh: null,
       markCooldown: 0,
       bleedStacks: 0,
       bleedTimer: 0.55,
       chillTimer: 0,
+      leechTetherTimer: 0,
       hitFlash: 0,
       staggerTilt: 0,
       scoreValue: Math.round(st.score * lvScale),
@@ -2851,6 +3539,18 @@ export class ZeroSecond3DEngine {
         continue;
       }
 
+      // Sakura Skill 2 Mikiri Parry intercepts bullets cleanly and grants Sakura Focus!
+      if (this.sakuraParryTimer > 0 && Math.hypot(this.px - b.x, this.pz - b.z) <= 3.0) {
+        this.sakuraFocus = Math.min(5, this.sakuraFocus + 1);
+        soundEngine.play('slash', 1.45);
+        this.spawnRingFx(b.x, b.z, 0xf472b6, 1.8, 0.22);
+        this.spawnFloatingText(b.x, 2.2, b.z, '🌸 見切消彈 +1刀意', '#f472b6', 'crit');
+        this.scene.remove(b.mesh);
+        this.disposeObject3D(b.mesh);
+        this.enemyBullets.splice(i, 1);
+        continue;
+      }
+
       if (Math.hypot(this.px - b.x, this.pz - b.z) <= b.radius + 0.52) {
         this.damagePlayer(b.timeDamageSec);
         this.scene.remove(b.mesh);
@@ -2884,22 +3584,40 @@ export class ZeroSecond3DEngine {
       }
 
       if (e.chillTimer > 0) e.chillTimer = Math.max(0, e.chillTimer - dt);
+      if (e.trojanStacks > 0) e.rig.trojanAura.rotation.z += dt * 2.5;
 
       if (e.hitFlash > 0) {
         e.hitFlash -= dt;
         if (e.hitFlash <= 0 && !this.timeStopActive) {
           e.rig.materials.forEach((m, idx) => {
             m.color.setHex(e.chillTimer > 0 ? 0x7dd3fc : e.rig.baseColors[idx]);
-            m.emissive.setHex(e.bossPhase2 ? 0xe11d48 : e.chillTimer > 0 ? 0x0284c7 : 0x000000);
-            m.emissiveIntensity = e.bossPhase2 ? 0.5 : e.chillTimer > 0 ? 0.35 : 0;
+            m.emissive.setHex(e.brokenTimer > 0 ? 0xfacc15 : e.bossPhase2 ? 0xe11d48 : e.chillTimer > 0 ? 0x0284c7 : 0x000000);
+            m.emissiveIntensity = e.brokenTimer > 0 ? 0.65 : e.bossPhase2 ? 0.5 : e.chillTimer > 0 ? 0.35 : 0;
           });
         }
       }
 
       if (this.timeStopActive) continue;
 
+      // Boss Stagger / BREAK recovery window!
+      if (e.brokenTimer > 0) {
+        e.brokenTimer -= dt;
+        e.rig.body.position.y = Math.sin(performance.now() * 0.02) * 0.08;
+        if (e.brokenTimer <= 0) {
+          e.breakValue = 0;
+          e.rig.body.position.y = 0;
+          this.showBanner(`⚠️ ${this.dungeonPlan.bossSpec.name} 從破防狀態恢復！`, 1.8);
+        }
+        continue;
+      }
+
+      if (e.stunTimer > 0) {
+        e.stunTimer -= dt;
+        continue;
+      }
+
       const dist = Math.hypot(this.px - e.x, this.pz - e.z);
-      if (dist > 25) continue;
+      if (dist > 24) continue;
 
       if (Math.hypot(e.vx, e.vz) > 0.2) {
         const kbNext = this.stepWithCollisions(e.x, e.z, e.vx * dt, e.vz * dt);
@@ -2913,31 +3631,53 @@ export class ZeroSecond3DEngine {
         e.bleedTimer -= dt;
         if (e.bleedTimer <= 0) {
           e.bleedTimer = 0.55;
-          this.damageEnemy(e, Math.max(5, Math.round(e.bleedStacks * 8)), false, 0);
+          this.damageEnemy(e, Math.max(6, Math.round(e.bleedStacks * 9)), { ignoreShield: true });
           if (e.hp <= 0) continue;
         }
       }
 
+      // Time-Leech Drone actively siphons your countdown timer if left alive nearby!
+      if (e.kind === 'leech' && dist <= 9.5) {
+        this.timeRemaining = Math.max(0.2, this.timeRemaining - 0.72 * dt);
+        e.leechTetherTimer -= dt;
+        if (e.leechTetherTimer <= 0) {
+          e.leechTetherTimer = 0.28;
+          this.spawnLightningArc(e.x, e.z, this.px, this.pz, 0xe879f9);
+        }
+      }
+
       const ang = Math.atan2(this.pz - e.z, this.px - e.x);
-      const chillMult = e.chillTimer > 0 ? 0.55 : 1.0;
+      const trojanSlow = 1 - e.trojanStacks * 0.08;
+      const chillMult = (e.chillTimer > 0 ? 0.55 : 1.0) * trojanSlow;
 
       if (e.state === 'telegraph') {
         e.stateTimer -= dt;
         e.rig.body.position.y = Math.abs(Math.sin(e.stateTimer * 18)) * 0.22;
         if (e.stateTimer <= 0) {
           e.state = 'recover';
-          e.stateTimer = e.kind === 'boss' ? 0.5 : 0.4;
+          e.stateTimer = e.kind === 'boss' ? 0.45 : 0.36;
           e.rig.body.position.y = 0;
         }
       } else if (e.state === 'recover') {
         e.stateTimer -= dt;
         if (e.stateTimer <= 0) e.state = 'chase';
       } else {
-        e.facing = ang;
+        // Shielded enemies rotate slightly slower so skilled players can circle behind their back!
+        if (e.hasFrontShield && !e.frontShieldBroken) {
+          const diff = Math.atan2(Math.sin(ang - e.facing), Math.cos(ang - e.facing));
+          e.facing += diff * Math.min(1, dt * 2.2);
+        } else {
+          e.facing = ang;
+        }
         e.attackCooldown -= dt * chillMult;
-        const desiredDist = e.kind === 'sniper' ? 7.5 : e.kind === 'carrier' ? 6.4 : e.radius + 1.5;
+        const desiredDist =
+          e.kind === 'sniper' || e.kind === 'prism'
+            ? 8.0
+            : e.kind === 'carrier' || e.kind === 'leech'
+              ? 6.6
+              : e.radius + 1.5;
 
-        if (dist > desiredDist) {
+        if (dist > desiredDist && e.kind !== 'prism') {
           const mv = this.stepWithCollisions(
             e.x,
             e.z,
@@ -2947,122 +3687,276 @@ export class ZeroSecond3DEngine {
           e.x = mv.x;
           e.z = mv.z;
           e.walkCycle += dt * 11 * chillMult;
-          e.rig.leftLimb.rotation.x = Math.sin(e.walkCycle) * 0.6;
-          e.rig.rightLimb.rotation.x = -Math.sin(e.walkCycle) * 0.6;
+          e.rig.leftLimb.rotation.x = Math.sin(e.walkCycle) * 0.55;
+          e.rig.rightLimb.rotation.x = -Math.sin(e.walkCycle) * 0.55;
+        } else if (e.kind === 'prism') {
+          e.rig.body.rotation.y += dt * 2.2;
         }
 
-        const triggerRange = e.kind === 'striker' ? 4.8 : e.kind === 'crusher' ? 4.2 : 16;
+        const triggerRange = e.kind === 'striker' || e.kind === 'vanguard' ? 5.0 : e.kind === 'crusher' ? 4.4 : 16;
         if (e.attackCooldown <= 0 && dist <= triggerRange) {
           this.startEnemyAttack(e, ang);
         }
       }
 
       e.rig.root.position.set(e.x, 0, e.z);
-      e.rig.body.rotation.y = Math.PI / 2 - e.facing;
+      if (e.kind !== 'prism') e.rig.body.rotation.y = Math.PI / 2 - e.facing;
     }
   }
 
   private startEnemyAttack(e: EnemyEntity, ang: number): void {
-    const timeDmg = 3.2 + Math.min(2.5, (e.zoneLevel - 1) * 0.22);
+    const timeDmg = 3.2 + Math.min(3.0, this.zeroDepth * 0.35 + (e.zoneLevel - 1) * 0.18);
 
-    if (e.kind === 'striker') {
+    if (e.kind === 'striker' || e.kind === 'vanguard') {
       e.state = 'telegraph';
-      e.stateTimer = 0.6;
+      e.stateTimer = 0.62;
       e.attackCooldown = 2.0;
-      this.createLineTelegraph(e.x, e.z, ang, 4.8, 1.45, 0.6, timeDmg, e.id, () => {
+      const lungeAng = e.hasFrontShield && !e.frontShieldBroken ? e.facing : ang;
+      this.createLineTelegraph(e.x, e.z, lungeAng, 5.0, e.kind === 'vanguard' ? 2.0 : 1.45, 0.62, timeDmg, e.id, () => {
         if (e.hp <= 0) return;
-        const landed = this.stepWithCollisions(e.x, e.z, Math.cos(ang) * 3.8, Math.sin(ang) * 3.8);
+        const landed = this.stepWithCollisions(e.x, e.z, Math.cos(lungeAng) * 3.8, Math.sin(lungeAng) * 3.8);
         e.x = landed.x;
         e.z = landed.z;
       });
+    } else if (e.kind === 'assassin') {
+      // Phase Assassin blinks near player flank and slashes!
+      soundEngine.play('dash', 1.4);
+      const blinkAng = ang + Math.PI + (Math.random() - 0.5) * 1.1;
+      const bx = this.px + Math.cos(blinkAng) * 3.2;
+      const bz = this.pz + Math.sin(blinkAng) * 3.2;
+      if (this.isPointWalkable(bx, bz) && !this.hitsObstacle(bx, bz, 0.6)) {
+        this.spawnRingFx(e.x, e.z, 0xc084fc, 2.2, 0.25);
+        e.x = bx;
+        e.z = bz;
+      }
+      const strikeAng = Math.atan2(this.pz - e.z, this.px - e.x);
+      e.facing = strikeAng;
+      e.state = 'telegraph';
+      e.stateTimer = 0.55;
+      e.attackCooldown = 2.3;
+      this.createLineTelegraph(e.x, e.z, strikeAng, 5.2, 1.35, 0.55, timeDmg + 0.6, e.id, () => {
+        if (e.hp <= 0) return;
+        this.spawnAnimeSlashFx(e.x, e.z, strikeAng, 0xe879f9, 4.8);
+      });
+    } else if (e.kind === 'prism') {
+      // Long piercing laser beam telegraph!
+      soundEngine.play('warn');
+      e.state = 'telegraph';
+      e.stateTimer = 0.85;
+      e.attackCooldown = 2.4;
+      this.createLineTelegraph(e.x, e.z, ang, 14.0, 1.2, 0.85, timeDmg + 0.8, e.id, () => {
+        if (e.hp <= 0) return;
+        soundEngine.play('skill');
+        this.spawnLightningArc(e.x, e.z, e.x + Math.cos(ang) * 14, e.z + Math.sin(ang) * 14, 0x22d3ee);
+      });
+    } else if (e.kind === 'leech') {
+      e.state = 'recover';
+      e.stateTimer = 0.35;
+      e.attackCooldown = 2.2;
+      for (let k = -1; k <= 1; k += 1) this.spawnEnemyBullet(e.x, e.z, ang + k * 0.28, 7.2, timeDmg, 0xe879f9);
+    } else if (e.kind === 'splitter') {
+      e.state = 'recover';
+      e.stateTimer = 0.35;
+      e.attackCooldown = 2.1;
+      for (let k = 0; k < 6; k += 1) this.spawnEnemyBullet(e.x, e.z, ang + (k / 6) * Math.PI * 2, 7.4, timeDmg, 0xf97316);
     } else if (e.kind === 'crusher') {
       soundEngine.play('warn');
       e.state = 'telegraph';
-      e.stateTimer = 0.88;
-      e.attackCooldown = 2.5;
+      e.stateTimer = 0.85;
+      e.attackCooldown = 2.4;
       const cx = e.x + Math.cos(ang) * 1.4;
       const cz = e.z + Math.sin(ang) * 1.4;
-      this.createCircleTelegraph(cx, cz, 3.2, 0.88, timeDmg + 1.2, e.id, () => {
+      this.createCircleTelegraph(cx, cz, 3.3, 0.85, timeDmg + 1.2, e.id, () => {
         soundEngine.play('heavySlam');
-        this.spawnRingFx(cx, cz, 0xf97316, 3.4, 0.3);
+        this.spawnRingFx(cx, cz, 0xf97316, 3.5, 0.3);
         this.spawnGroundScar(cx, cz, 0xf97316, 2.8);
         for (let k = 0; k < 6; k += 1) this.spawnEnemyBullet(cx, cz, (k / 6) * Math.PI * 2, 7.2, timeDmg, 0xf97316);
       });
     } else if (e.kind === 'sniper') {
       e.state = 'recover';
       e.stateTimer = 0.35;
-      e.attackCooldown = 2.1;
+      e.attackCooldown = 2.0;
       soundEngine.play('shoot');
-      for (let k = -1; k <= 1; k += 1) this.spawnEnemyBullet(e.x, e.z, ang + k * 0.22, 8.8, timeDmg, 0xf43f5e);
+      for (let k = -1; k <= 1; k += 1) this.spawnEnemyBullet(e.x, e.z, ang + k * 0.22, 9.0, timeDmg, 0xf43f5e);
     } else if (e.kind === 'carrier' || e.kind === 'goldbot') {
       e.state = 'recover';
       e.stateTimer = 0.4;
-      e.attackCooldown = 2.4;
+      e.attackCooldown = 2.3;
       soundEngine.play('shoot');
       const count = e.kind === 'goldbot' ? 10 : 8;
       const col = e.kind === 'goldbot' ? 0xfacc15 : 0xe879f9;
-      for (let k = 0; k < count; k += 1) this.spawnEnemyBullet(e.x, e.z, ang + (k / count) * Math.PI * 2, 6.6, timeDmg, col);
+      for (let k = 0; k < count; k += 1) this.spawnEnemyBullet(e.x, e.z, ang + (k / count) * Math.PI * 2, 6.8, timeDmg, col);
     } else {
-      const phase = e.bossPhaseIdx % (e.bossPhase2 ? 4 : 3);
-      e.bossPhaseIdx += 1;
-      e.attackCooldown = e.bossPhase2 ? 1.45 : 1.9;
-      if (phase === 0) {
-        soundEngine.play('boss');
-        e.state = 'recover';
-        e.stateTimer = 0.45;
-        const bulletCount = e.bossPhase2 ? 18 : 14;
-        const bulletSpd = e.bossPhase2 ? 8.6 : 7.6;
-        const spinOffset = e.bossPhase2 ? e.bossPhaseIdx * 0.22 : 0;
-        for (let k = 0; k < bulletCount; k += 1) {
-          this.spawnEnemyBullet(
-            e.x,
-            e.z,
-            ang + spinOffset + (k / bulletCount) * Math.PI * 2,
-            bulletSpd,
-            5.2,
-            e.bossPhase2 ? 0xfb7185 : 0xf43f5e
-          );
-        }
-      } else if (phase === 1) {
+      // 4 DISTINCT FLOOR BOSS ATTACK KITS!
+      this.executeBossAttackPattern(e, ang, timeDmg);
+    }
+  }
+
+  private executeBossAttackPattern(e: EnemyEntity, ang: number, timeDmg: number): void {
+    const phase = e.bossPhaseIdx % (e.bossPhase2 ? 4 : 3);
+    e.bossPhaseIdx += 1;
+    e.attackCooldown = e.bossPhase2 ? 1.38 : 1.82;
+
+    if (e.bossId === 'onikiri') {
+      // Onikiri Blade Sovereign: Rapid Iaido Dash-Slashes & Crimson Blade Fans!
+      if (phase === 0 || phase === 3) {
         soundEngine.play('warn');
         e.state = 'telegraph';
-        e.stateTimer = e.bossPhase2 ? 0.85 : 1.0;
-        const pts = [
-          { x: this.px, z: this.pz },
-          { x: this.px - 3.6, z: this.pz - 2.6 },
-          { x: this.px + 3.6, z: this.pz + 2.4 },
-        ];
-        pts.forEach((pt, idx) => {
-          this.createCircleTelegraph(pt.x, pt.z, 3.0, e.bossPhase2 ? 0.85 : 1.0, 5.5, e.id, () => {
-            if (idx === 0) soundEngine.play('heavySlam');
-            this.spawnRingFx(pt.x, pt.z, 0xf43f5e, 3.2, 0.32);
-            this.spawnGroundScar(pt.x, pt.z, 0xf43f5e, 2.7);
+        e.stateTimer = 0.72;
+        const lines = e.bossPhase2 ? [-0.32, 0, 0.32] : [0];
+        lines.forEach((off, idx) => {
+          const la = ang + off;
+          this.createLineTelegraph(e.x, e.z, la, 13.5, 1.65, 0.72, timeDmg + 1.5, e.id, () => {
+            if (e.hp <= 0) return;
+            if (idx === 0) {
+              soundEngine.play('slash', 0.75);
+              const dash = this.stepWithCollisions(e.x, e.z, Math.cos(ang) * 7.5, Math.sin(ang) * 7.5);
+              e.x = dash.x;
+              e.z = dash.z;
+            }
+            this.spawnAnimeSlashFx(e.x, e.z, la, 0xf472b6, 9.5);
           });
         });
-      } else if (phase === 2) {
+      } else if (phase === 1) {
         soundEngine.play('shoot');
         e.state = 'recover';
         e.stateTimer = 0.4;
-        const half = e.bossPhase2 ? 4 : 3;
-        for (let k = -half; k <= half; k += 1) {
-          this.spawnEnemyBullet(e.x, e.z, ang + k * 0.16, e.bossPhase2 ? 10.4 : 9.6, 5.0, 0xfacc15);
-        }
+        for (let k = -4; k <= 4; k += 1) this.spawnEnemyBullet(e.x, e.z, ang + k * 0.14, 10.6, timeDmg + 0.8, 0xf472b6);
       } else {
-        // Boss Phase 2 Signature: 4-Way Rotating Cross Laser Sweep!
         soundEngine.play('warn');
         e.state = 'telegraph';
-        e.stateTimer = 0.92;
-        const baseAngle = ang + (e.bossPhaseIdx % 2 === 0 ? 0 : Math.PI / 4);
+        e.stateTimer = 0.8;
+        this.createCircleTelegraph(this.px, this.pz, 3.8, 0.8, timeDmg + 1.5, e.id, () => {
+          soundEngine.play('heavySlam');
+          this.spawnRingFx(this.px, this.pz, 0xf472b6, 4.2, 0.34);
+        });
+      }
+      return;
+    }
+
+    if (e.bossId === 'titan') {
+      // Storm Titan: Frontal Shield + Tracking Lightning Cages + Shockwave Pillars!
+      if (phase === 0) {
+        soundEngine.play('warn');
+        e.state = 'telegraph';
+        e.stateTimer = 0.88;
+        const pts = [
+          { x: this.px, z: this.pz },
+          { x: this.px + 3.4, z: this.pz - 3.0 },
+          { x: this.px - 3.4, z: this.pz + 3.0 },
+        ];
+        pts.forEach((pt, idx) => {
+          this.createCircleTelegraph(pt.x, pt.z, 3.1, 0.88, timeDmg + 1.4, e.id, () => {
+            if (idx === 0) soundEngine.play('heavySlam');
+            this.spawnSkyBeam(pt.x, pt.z, 0x38bdf8, 1.3);
+            this.spawnGroundScar(pt.x, pt.z, 0x38bdf8, 2.8);
+          });
+        });
+      } else if (phase === 1) {
+        soundEngine.play('boss');
+        e.state = 'recover';
+        e.stateTimer = 0.45;
+        const count = e.bossPhase2 ? 16 : 12;
+        for (let k = 0; k < count; k += 1) this.spawnEnemyBullet(e.x, e.z, ang + (k / count) * Math.PI * 2, 7.6, timeDmg + 1.0, 0x38bdf8);
+      } else {
+        soundEngine.play('warn');
+        e.state = 'telegraph';
+        e.stateTimer = 0.9;
         for (let k = 0; k < 4; k += 1) {
-          const la = baseAngle + (k * Math.PI) / 2;
-          this.createLineTelegraph(e.x, e.z, la, 15.5, 1.55, 0.92, 6.0, e.id, () => {
-            if (k === 0) {
-              soundEngine.play('heavySlam');
-              this.triggerShake(0.24, 0.34);
-            }
-            this.spawnLightningArc(e.x, e.z, e.x + Math.cos(la) * 15.5, e.z + Math.sin(la) * 15.5, 0xf43f5e);
+          const la = ang + (k * Math.PI) / 2;
+          this.createLineTelegraph(e.x, e.z, la, 14.5, 1.55, 0.9, timeDmg + 1.6, e.id, () => {
+            if (k === 0) soundEngine.play('heavySlam');
+            this.spawnLightningArc(e.x, e.z, e.x + Math.cos(la) * 14.5, e.z + Math.sin(la) * 14.5, 0x38bdf8);
           });
         }
+      }
+      return;
+    }
+
+    if (e.bossId === 'omega') {
+      // Omega Void Mothership: Spawns Time-Leech drones + Twin Void Beams + Spiral Orbs!
+      if (phase === 0) {
+        soundEngine.play('boss');
+        e.state = 'recover';
+        e.stateTimer = 0.5;
+        const leeches = this.enemies.filter((o) => o.kind === 'leech' && o.hp > 0).length;
+        if (leeches < 2) {
+          this.spawnEnemyInRoom('leech', e.roomId, e.zoneLevel, e.x + 3.8, e.z + 2.2);
+          this.showBanner('⚠️ 歐米茄釋放了「噬時無人機」—優先擊破以免被吸乾秒數！', 2.2);
+        }
+        for (let k = 0; k < 14; k += 1) this.spawnEnemyBullet(e.x, e.z, ang + (k / 14) * Math.PI * 2, 7.4, timeDmg + 0.8, 0xc084fc);
+      } else if (phase === 1) {
+        soundEngine.play('warn');
+        e.state = 'telegraph';
+        e.stateTimer = 0.88;
+        for (const off of [-0.35, 0.35]) {
+          const la = ang + off;
+          this.createLineTelegraph(e.x, e.z, la, 15.5, 1.5, 0.88, timeDmg + 1.6, e.id, () => {
+            soundEngine.play('skill');
+            this.spawnLightningArc(e.x, e.z, e.x + Math.cos(la) * 15.5, e.z + Math.sin(la) * 15.5, 0xe879f9);
+          });
+        }
+      } else {
+        soundEngine.play('warn');
+        e.state = 'telegraph';
+        e.stateTimer = 0.9;
+        this.createCircleTelegraph(this.px, this.pz, 3.6, 0.9, timeDmg + 1.6, e.id, () => {
+          soundEngine.play('heavySlam');
+          this.spawnRingFx(this.px, this.pz, 0xc084fc, 4.0, 0.35);
+        });
+      }
+      return;
+    }
+
+    // Default Boss: Arbiter (Spiral Curtains + 3-Circle Slams + Phase 2 Rotating 4-Way Cross Laser!)
+    if (phase === 0) {
+      soundEngine.play('boss');
+      e.state = 'recover';
+      e.stateTimer = 0.45;
+      const bulletCount = e.bossPhase2 ? 18 : 14;
+      const bulletSpd = e.bossPhase2 ? 8.6 : 7.6;
+      const spinOffset = e.bossPhase2 ? e.bossPhaseIdx * 0.22 : 0;
+      for (let k = 0; k < bulletCount; k += 1) {
+        this.spawnEnemyBullet(e.x, e.z, ang + spinOffset + (k / bulletCount) * Math.PI * 2, bulletSpd, timeDmg + 1.0, 0xf43f5e);
+      }
+    } else if (phase === 1) {
+      soundEngine.play('warn');
+      e.state = 'telegraph';
+      e.stateTimer = e.bossPhase2 ? 0.85 : 1.0;
+      const pts = [
+        { x: this.px, z: this.pz },
+        { x: this.px - 3.6, z: this.pz - 2.6 },
+        { x: this.px + 3.6, z: this.pz + 2.4 },
+      ];
+      pts.forEach((pt, idx) => {
+        this.createCircleTelegraph(pt.x, pt.z, 3.0, e.bossPhase2 ? 0.85 : 1.0, timeDmg + 1.4, e.id, () => {
+          if (idx === 0) soundEngine.play('heavySlam');
+          this.spawnRingFx(pt.x, pt.z, 0xf43f5e, 3.2, 0.32);
+          this.spawnGroundScar(pt.x, pt.z, 0xf43f5e, 2.7);
+        });
+      });
+    } else if (phase === 2) {
+      soundEngine.play('shoot');
+      e.state = 'recover';
+      e.stateTimer = 0.4;
+      const half = e.bossPhase2 ? 4 : 3;
+      for (let k = -half; k <= half; k += 1) {
+        this.spawnEnemyBullet(e.x, e.z, ang + k * 0.16, e.bossPhase2 ? 10.4 : 9.6, timeDmg + 0.8, 0xfacc15);
+      }
+    } else {
+      soundEngine.play('warn');
+      e.state = 'telegraph';
+      e.stateTimer = 0.92;
+      const baseAngle = ang + (e.bossPhaseIdx % 2 === 0 ? 0 : Math.PI / 4);
+      for (let k = 0; k < 4; k += 1) {
+        const la = baseAngle + (k * Math.PI) / 2;
+        this.createLineTelegraph(e.x, e.z, la, 15.5, 1.55, 0.92, timeDmg + 1.8, e.id, () => {
+          if (k === 0) {
+            soundEngine.play('heavySlam');
+            this.triggerShake(0.24, 0.34);
+          }
+          this.spawnLightningArc(e.x, e.z, e.x + Math.cos(la) * 15.5, e.z + Math.sin(la) * 15.5, 0xf43f5e);
+        });
       }
     }
   }
@@ -3162,7 +4056,7 @@ export class ZeroSecond3DEngine {
   private updateTelegraphs(dt: number): void {
     for (let i = this.telegraphs.length - 1; i >= 0; i -= 1) {
       const t = this.telegraphs[i];
-      if (!this.enemies.some((e) => e.id === t.ownerEnemyId && e.hp > 0)) {
+      if (!this.enemies.some((e) => e.id === t.ownerEnemyId && e.hp > 0 && e.brokenTimer <= 0)) {
         this.scene.remove(t.outerMesh, t.fillMesh);
         this.disposeObject3D(t.outerMesh);
         this.disposeObject3D(t.fillMesh);
@@ -3237,20 +4131,50 @@ export class ZeroSecond3DEngine {
 
       this.damageCratesInRadius(p.x, p.z, 0.6);
 
+      // Allow ranged shots to damage Security Disruptor Nodes!
+      let hitNode = false;
+      for (const node of this.securityNodes) {
+        if (!node.destroyed && Math.hypot(node.x - p.x, node.z - p.z) <= 1.35 + p.radius) {
+          this.damageSecurityNodesInRadius(node.x, node.z, 0.5, p.damage);
+          hitNode = true;
+          break;
+        }
+      }
+      if (hitNode && !p.pierce) {
+        this.scene.remove(p.mesh);
+        this.disposeObject3D(p.mesh);
+        this.playerProjectiles.splice(i, 1);
+        continue;
+      }
+
       let consumed = false;
       for (const e of [...this.enemies]) {
         if (e.hp <= 0 || p.hitIds.has(e.id)) continue;
         if (Math.hypot(e.x - p.x, e.z - p.z) <= e.radius + p.radius) {
           p.hitIds.add(e.id);
+          if (this.avatar.id === 'hacker') this.applyTrojanStack(e, 1);
           if (p.aoeRadius > 0) {
             this.spawnRingFx(p.x, p.z, p.color, p.aoeRadius, 0.28);
             for (const o of [...this.enemies]) {
               if (Math.hypot(o.x - p.x, o.z - p.z) <= p.aoeRadius + o.radius) {
-                this.applyHitToEnemy(o, p.damage, p.isCrit, 1.8, p.label || '爆裂飛彈!');
+                this.applyHitToEnemy(o, p.damage, {
+                  isCrit: p.isCrit,
+                  knockback: 1.6,
+                  label: p.label || '爆裂彈',
+                  ignoreShield: p.ignoreShield,
+                  breakPower: p.breakPower ?? 4,
+                  isPassiveChip: !p.ignoreShield,
+                });
               }
             }
           } else {
-            this.applyHitToEnemy(e, p.damage, p.isCrit, 1.4, p.label);
+            this.applyHitToEnemy(e, p.damage, {
+              isCrit: p.isCrit,
+              knockback: 1.2,
+              label: p.label,
+              ignoreShield: p.ignoreShield,
+              breakPower: p.breakPower ?? 4,
+            });
           }
           if (!p.pierce) {
             this.scene.remove(p.mesh);
@@ -3265,41 +4189,60 @@ export class ZeroSecond3DEngine {
     }
   }
 
-  private applyHitToEnemy(
-    e: EnemyEntity,
-    damage: number,
-    isCrit: boolean,
-    knockback: number,
-    customLabel?: string
-  ): void {
+  private applyHitToEnemy(e: EnemyEntity, damage: number, opts: DamageOptions): void {
     const affixBleed = this.getTotalAffix('bleedBonus');
     if (affixBleed > 0) e.bleedStacks = Math.min(25, e.bleedStacks + affixBleed);
-    this.damageEnemy(e, damage, isCrit, knockback, customLabel);
+    this.damageEnemy(e, damage, opts);
   }
 
-  private damageEnemy(
-    e: EnemyEntity,
-    damage: number,
-    isCrit: boolean,
-    knockback: number,
-    customLabel?: string
-  ): void {
+  private damageEnemy(e: EnemyEntity, damage: number, opts: DamageOptions = {}): void {
     if (e.hp <= 0) return;
 
-    // Elemental Synergy 1: ❄️ 碎冰爆擊 (Crit or Skill hitting a Chilled target shatters frost for 1.65x burst!)
     let finalDamage = damage;
-    let finalLabel = customLabel;
+    let finalLabel = opts.label;
+    const isCrit = Boolean(opts.isCrit);
+
+    // Passive chip damage reduced vs Bosses so active skills/mechanics are the real win condition!
+    if (opts.isPassiveChip && e.kind === 'boss') {
+      finalDamage = Math.max(1, Math.round(finalDamage * 0.52));
+    }
+
+    // Trojan vulnerability (+7% damage per stack!)
+    if (e.trojanStacks > 0) {
+      finalDamage = Math.round(finalDamage * (1 + e.trojanStacks * 0.07));
+    }
+
+    // FRONTAL ENERGY SHIELD CHECK (Vanguard & Titan Boss!)
+    const behind = this.isBehindEnemy(e);
+    if (e.hasFrontShield && !e.frontShieldBroken) {
+      if (!behind && !opts.ignoreShield) {
+        finalDamage = Math.max(1, Math.round(finalDamage * 0.18));
+        soundEngine.play('hit', 0.68);
+        this.spawnFloatingText(e.x, 2.5, e.z, '🛡️ 舉盾減傷！繞背破盾', '#38bdf8', 'normal');
+      } else if (behind) {
+        this.shatterEnemyFrontShield(e);
+        finalDamage = Math.round(finalDamage * 1.9);
+        finalLabel = '💥 繞背破盾！';
+      }
+    }
+
+    // Boss BREAK state = 2.0× CRITICAL VULNERABILITY!
+    if (e.brokenTimer > 0) {
+      finalDamage = Math.round(finalDamage * 2.0);
+    }
+
+    // Elemental Synergy 1: ❄️ 碎冰爆擊
     if (
       e.chillTimer > 0 &&
-      (isCrit || Boolean(customLabel)) &&
-      !customLabel?.includes('絕對零度') &&
-      !customLabel?.includes('碎冰')
+      (isCrit || Boolean(finalLabel)) &&
+      !finalLabel?.includes('絕對零度') &&
+      !finalLabel?.includes('碎冰')
     ) {
-      finalDamage = Math.round(damage * 1.65);
+      finalDamage = Math.round(finalDamage * 1.65);
       e.chillTimer *= 0.4;
       finalLabel = `❄️ 碎冰爆擊 ${(finalDamage * 12).toLocaleString()}!`;
-      this.spawnRingFx(e.x, e.z, 0x7dd3fc, 3.1, 0.28);
-      this.spawnGroundScar(e.x, e.z, 0x7dd3fc, 2.2);
+      this.spawnRingFx(e.x, e.z, 0x7dd3fc, 2.9, 0.26);
+      this.spawnGroundScar(e.x, e.z, 0x7dd3fc, 2.0);
       soundEngine.play('shatter', 1.25);
     }
 
@@ -3311,58 +4254,69 @@ export class ZeroSecond3DEngine {
       m.emissiveIntensity = 0.9;
     });
 
-    // Increment Combo Counter!
     this.comboCount += 1;
     this.maxCombo = Math.max(this.maxCombo, this.comboCount);
     this.comboResetTimer = 3.5;
 
-    // Boss Phase 2 Enrage Transition at <= 50% HP!
+    // Boss Break / Stagger Gauge Accumulation!
+    if (e.kind === 'boss' && e.hp > 0 && e.brokenTimer <= 0) {
+      const bp = (opts.breakPower ?? (opts.isPassiveChip ? 1 : 5)) * (behind ? 1.5 : 1.0);
+      e.breakValue = Math.min(100, e.breakValue + bp);
+      if (e.breakValue >= 100) {
+        e.brokenTimer = 4.0;
+        this.shatterEnemyFrontShield(e);
+        soundEngine.play('revive', 0.9);
+        this.cameraZoomPunch = Math.max(this.cameraZoomPunch, 0.22);
+        this.triggerShake(0.3, 0.4);
+        this.spawnRingFx(e.x, e.z, 0xfacc15, 9.0, 0.48);
+        this.showBanner('💥 BOSS 破防硬直（4秒 2× 易傷）！立刻傾瀉所有大招！', 2.6);
+      }
+    }
+
+    // Boss Phase 2 Enrage at <= 50% HP!
     if (e.kind === 'boss' && !e.bossPhase2 && e.hp > 0 && e.hp <= e.maxHp * 0.5) {
       e.bossPhase2 = true;
       e.speed *= 1.22;
       soundEngine.play('boss');
-      this.cameraZoomPunch = Math.max(this.cameraZoomPunch, 0.24);
-      this.triggerShake(0.35, 0.48);
-      this.spawnSkyBeam(e.x, e.z, 0xf43f5e, 1.8);
-      this.spawnRingFx(e.x, e.z, 0xf43f5e, 9.5, 0.52);
-      this.spawnGroundScar(e.x, e.z, 0xf43f5e, 5.2);
-      e.rig.materials.forEach((m) => {
-        m.emissive.setHex(0xe11d48);
-        m.emissiveIntensity = 0.55;
-      });
-      this.showBanner('⚠️ BOSS 二階段狂暴！旋轉十字雷射與 18 連螺旋彈幕啟動！', 2.8);
+      this.cameraZoomPunch = Math.max(this.cameraZoomPunch, 0.22);
+      this.triggerShake(0.32, 0.44);
+      this.spawnSkyBeam(e.x, e.z, 0xf43f5e, 1.6);
+      this.spawnRingFx(e.x, e.z, 0xf43f5e, 8.8, 0.48);
+      this.spawnGroundScar(e.x, e.z, 0xf43f5e, 4.8);
+      this.showBanner(`⚠️ ${this.dungeonPlan.bossSpec.name} 進入二階段狂暴！`, 2.6);
     }
 
-    if (knockback > 0 && !this.timeStopActive) {
+    const kb = opts.knockback ?? 0;
+    if (kb !== 0 && !this.timeStopActive) {
       const ka = Math.atan2(e.z - this.pz, e.x - this.px);
-      const resist = e.kind === 'boss' ? 0.16 : e.kind === 'crusher' ? 0.4 : 1.0;
-      e.vx += Math.cos(ka) * knockback * 3.4 * resist;
-      e.vz += Math.sin(ka) * knockback * 3.4 * resist;
+      const resist = e.kind === 'boss' ? 0.14 : e.kind === 'crusher' || e.kind === 'vanguard' ? 0.35 : 1.0;
+      e.vx += Math.cos(ka) * kb * 3.2 * resist;
+      e.vz += Math.sin(ka) * kb * 3.2 * resist;
     }
 
     soundEngine.play('hit', 1 + Math.min(0.45, this.comboCount * 0.015));
     const displayNum = (finalDamage * 12).toLocaleString();
-    const txt = finalLabel || (isCrit ? `${displayNum}!` : displayNum);
+    const txt = finalLabel || (isCrit || e.brokenTimer > 0 ? `${displayNum}!` : displayNum);
     this.spawnFloatingText(
       e.x + (Math.random() - 0.5) * 0.7,
       2.3,
       e.z,
       txt,
-      finalLabel || isCrit ? '#facc15' : '#ffffff',
-      finalLabel || isCrit ? 'crit' : 'normal'
+      finalLabel || isCrit || e.brokenTimer > 0 ? '#facc15' : '#ffffff',
+      finalLabel || isCrit || e.brokenTimer > 0 ? 'crit' : 'normal'
     );
 
-    if (e.hp <= 0) this.shatterEnemy(e);
+    if (e.hp <= 0) this.shatterEnemy(e, isCrit || Boolean(opts.ignoreShield));
   }
 
-  private shatterEnemy(e: EnemyEntity): void {
+  private shatterEnemy(e: EnemyEntity, wasExecuted: boolean): void {
     const wasBoss = e.kind === 'boss';
     soundEngine.play('shatter');
 
-    const cubeCount = wasBoss ? 28 : e.kind === 'crusher' ? 14 : 9;
+    const cubeCount = wasBoss ? 26 : e.kind === 'crusher' || e.kind === 'vanguard' ? 12 : 8;
     const cubeColor = e.rig.baseColors[2] || 0xf43f5e;
     for (let k = 0; k < cubeCount; k += 1) {
-      const size = wasBoss ? 0.36 + Math.random() * 0.36 : 0.22 + Math.random() * 0.24;
+      const size = wasBoss ? 0.34 + Math.random() * 0.34 : 0.2 + Math.random() * 0.22;
       const m = new THREE.Mesh(
         unitCubeGeo,
         new THREE.MeshStandardMaterial({
@@ -3375,16 +4329,23 @@ export class ZeroSecond3DEngine {
       m.position.set(e.x + (Math.random() - 0.5) * 0.8, 0.95 + Math.random() * 0.9, e.z + (Math.random() - 0.5) * 0.8);
       this.scene.add(m);
       const a = Math.random() * Math.PI * 2;
-      const spd = 2.8 + Math.random() * (wasBoss ? 8.8 : 5.6);
+      const spd = 2.8 + Math.random() * (wasBoss ? 8.5 : 5.4);
       this.debris.push({
         mesh: m,
         vx: Math.cos(a) * spd,
-        vy: 4.8 + Math.random() * 5.2,
+        vy: 4.8 + Math.random() * 5.0,
         vz: Math.sin(a) * spd,
         rx: (Math.random() - 0.5) * 12,
         ry: (Math.random() - 0.5) * 12,
-        life: 0.9 + Math.random() * 0.4,
+        life: 0.85 + Math.random() * 0.35,
       });
+    }
+
+    // Splitter Core splits into 2 fast Strikers unless killed by a Crit / Execution!
+    if (e.kind === 'splitter' && !wasExecuted && this.enemies.length < 22) {
+      this.spawnEnemyInRoom('striker', e.roomId, e.zoneLevel, e.x + 1.2, e.z);
+      this.spawnEnemyInRoom('striker', e.roomId, e.zoneLevel, e.x - 1.2, e.z);
+      this.spawnFloatingText(e.x, 2.7, e.z, '💥 分裂！暴擊可阻止', '#fb923c', 'normal');
     }
 
     e.slashMarkMesh = null;
@@ -3397,33 +4358,39 @@ export class ZeroSecond3DEngine {
 
     this.kills += 1;
     this.score += Math.round(e.scoreValue * (1 + Math.min(1.5, this.comboCount * 0.02)));
-    const recharge = 7 + (this.chipCounts.stop_duration || 0) * 12;
+    const recharge = 7 + (this.chipCounts.stop_duration || 0) * 10;
     this.timeStopGauge = Math.min(100, this.timeStopGauge + recharge);
 
-    if (wasBoss || e.kind === 'crusher') this.guard = Math.min(this.maxGuard, this.guard + 1);
+    if (wasBoss || e.kind === 'crusher' || e.kind === 'vanguard') {
+      this.guard = Math.min(this.maxGuard, this.guard + 1);
+    }
 
     const goldDrop = Math.round(e.goldValue * this.getGoldMultiplier());
     this.spawnPickup(e.x + 0.45, e.z, 'gold', goldDrop);
     this.spawnPickup(e.x - 0.45, e.z, 'xp', e.xpValue);
-    if (wasBoss || e.kind === 'crusher' || e.kind === 'goldbot' || Math.random() < 0.65) {
+    if (wasBoss || e.kind === 'vanguard' || e.kind === 'leech' || e.kind === 'crusher' || Math.random() < 0.62) {
       this.spawnPickup(e.x, e.z - 0.4, 'time', e.timeValue * this.getTimeBonusMultiplier());
     }
 
     const dropChance = wasBoss
       ? 1.0
-      : e.kind === 'crusher' || e.kind === 'goldbot'
-        ? 0.35 + this.getTotalLuck() * 0.3
-        : 0.09 + this.getTotalLuck() * 0.14;
+      : e.kind === 'vanguard' || e.kind === 'crusher' || e.kind === 'goldbot'
+        ? 0.34 + this.getTotalLuck() * 0.28
+        : 0.08 + this.getTotalLuck() * 0.14;
     if (Math.random() < dropChance && this.groundLoots.length < 5) {
       const slot = (['weapon', 'armor', 'pet'] as GearSlot[])[Math.floor(Math.random() * 3)];
-      this.spawnGroundGearLoot(e.x, e.z, rollGearLoot(slot, null, e.zoneLevel, this.zeroDepth, this.getTotalLuck(), wasBoss ? 'epic' : undefined));
+      this.spawnGroundGearLoot(
+        e.x,
+        e.z,
+        rollGearLoot(slot, null, e.zoneLevel, this.zeroDepth, this.getTotalLuck(), wasBoss ? 'epic' : undefined)
+      );
     }
 
     if (wasBoss) {
-      const bonus = 18.0 * this.getTimeBonusMultiplier();
-      this.timeRemaining = Math.min(99.9, this.timeRemaining + bonus);
+      const bonus = 16.0 * this.getTimeBonusMultiplier();
+      this.addTime(bonus);
       this.spawnFloatingText(this.px, 2.9, this.pz, `BOSS 擊破 +${bonus.toFixed(1)}s`, '#34d399', 'time');
-      this.showBanner(`💀 次元審判機已擊破！前往北方「ZERO 次元躍遷門」進入更高層！`, 3.2);
+      this.showBanner(`💀【${this.dungeonPlan.bossSpec.name}】已擊破！進入躍遷門前往下一個隨機迷宮！`, 3.4);
       this.spawnZeroWarpGate();
     }
   }
@@ -3450,7 +4417,7 @@ export class ZeroSecond3DEngine {
       unitCubeGeo,
       new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 1.0 })
     );
-    const s = kind === 'time' ? 0.46 : kind === 'gold' ? 0.38 : 0.3;
+    const s = kind === 'time' ? 0.44 : kind === 'gold' ? 0.36 : 0.28;
     mesh.scale.set(s, s, s);
     mesh.position.set(x, 0.5, z);
     this.scene.add(mesh);
@@ -3483,7 +4450,7 @@ export class ZeroSecond3DEngine {
 
       if (d < 1.15) {
         if (pk.kind === 'time') {
-          this.timeRemaining = Math.min(99.9, this.timeRemaining + pk.value);
+          this.addTime(pk.value);
           this.score += Math.round(pk.value * 30);
           this.spawnFloatingText(this.px, 2.5, this.pz, `+${pk.value.toFixed(1)}s`, '#34d399', 'time');
         } else if (pk.kind === 'gold') {
@@ -3505,7 +4472,7 @@ export class ZeroSecond3DEngine {
     if (this.xp >= this.xpNeeded) {
       this.xp -= this.xpNeeded;
       this.level += 1;
-      this.xpNeeded = Math.round(this.xpNeeded * 1.28 + 20);
+      this.xpNeeded = Math.round(this.xpNeeded * 1.32 + 24);
       this.rerollCountThisLevel = 0;
       soundEngine.play('levelUp');
       this.openChipSelection();
@@ -3527,12 +4494,12 @@ export class ZeroSecond3DEngine {
     }
 
     const armorReduce = this.equippedArmor ? ARMORS[this.equippedArmor.itemId as ArmorId]?.timeLossReductionSec || 0 : 0;
-    const actualLoss = Math.max(1.6, Number((timeLossSec - armorReduce).toFixed(1)));
+    const actualLoss = Math.max(1.8, Number((timeLossSec - armorReduce).toFixed(1)));
     this.timeRemaining = Math.max(0, this.timeRemaining - actualLoss);
     this.timeDamageHits += 1;
     soundEngine.play('hurt');
     this.clearEnemyBulletsInRadius(this.px, this.pz, 3.6);
-    this.spawnRingFx(this.px, this.pz, 0xf43f5e, 5.5, 0.34);
+    this.spawnRingFx(this.px, this.pz, 0xf43f5e, 5.2, 0.34);
     this.spawnFloatingText(this.px, 2.6, this.pz, `-${actualLoss.toFixed(1)}s 扣時!`, '#fb7185', 'crit');
 
     if (this.timeRemaining <= 0) this.finishRun('time_up');
@@ -3572,7 +4539,7 @@ export class ZeroSecond3DEngine {
       if (fx.spinZ) fx.mesh.rotation.z += fx.spinZ * dt;
       if (fx.riseSpeed) fx.mesh.position.y += fx.riseSpeed * dt;
       if (fx.mesh instanceof THREE.Mesh && fx.mesh.material instanceof THREE.Material && 'opacity' in fx.mesh.material) {
-        const cap = fx.maxOpacity ?? 0.92;
+        const cap = fx.maxOpacity ?? 0.9;
         (fx.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, (fx.life / fx.maxLife) * cap);
       }
       if (fx.life <= 0) {
@@ -3589,6 +4556,16 @@ export class ZeroSecond3DEngine {
     if (embers && !this.timeStopActive) {
       embers.position.y = Math.sin(t * 0.6) * 0.35;
       embers.rotation.y += dt * 0.025;
+    }
+    for (const node of this.securityNodes) {
+      if (node.destroyed) continue;
+      const cry = node.mesh.getObjectByName('nodeCrystal');
+      const ring = node.mesh.getObjectByName('nodeRing');
+      if (cry) {
+        cry.rotation.y += dt * 2.2;
+        cry.position.y = 1.75 + Math.sin(t * 2.2) * 0.14;
+      }
+      if (ring) ring.rotation.z -= dt * 3.0;
     }
     for (const c of this.chests) {
       if (c.opened) continue;
@@ -3616,7 +4593,7 @@ export class ZeroSecond3DEngine {
     const mesh = createGroundScarMesh(color, radius);
     mesh.position.set(x, 0.045, z);
     this.scene.add(mesh);
-    this.fxList.push({ mesh, life: 1.85, maxLife: 1.85, maxOpacity: 0.42 });
+    this.fxList.push({ mesh, life: 1.75, maxLife: 1.75, maxOpacity: 0.4 });
   }
 
   private disposeObject3D(obj: THREE.Object3D): void {
@@ -3636,13 +4613,13 @@ export class ZeroSecond3DEngine {
 
   private spawnRingFx(x: number, z: number, color: number, targetRadius: number, duration: number): void {
     const mesh = new THREE.Mesh(
-      new THREE.RingGeometry(0.42, 0.92, 28),
-      new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, transparent: true, opacity: 0.92 })
+      new THREE.RingGeometry(0.42, 0.88, 28),
+      new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, transparent: true, opacity: 0.86 })
     );
     mesh.rotation.x = -Math.PI / 2;
     mesh.position.set(x, 0.12, z);
     this.scene.add(mesh);
-    this.fxList.push({ mesh, life: duration, maxLife: duration, expandRate: targetRadius * 2.0 });
+    this.fxList.push({ mesh, life: duration, maxLife: duration, expandRate: targetRadius * 1.9, maxOpacity: 0.86 });
   }
 
   private spawnFloatingText(
@@ -3686,7 +4663,7 @@ export class ZeroSecond3DEngine {
 
   private projectWorldLabels(): void {
     for (const e of this.enemies) {
-      const near = Math.hypot(e.x - this.px, e.z - this.pz) < 22;
+      const near = Math.hypot(e.x - this.px, e.z - this.pz) < 20;
       if (near && e.kind !== 'boss' && e.hp < e.maxHp) {
         const pos = this.projectToScreen(e.x, e.kind === 'crusher' ? 3.0 : 2.3, e.z);
         e.hpEl.style.display = pos.visible ? 'block' : 'none';
@@ -3697,12 +4674,33 @@ export class ZeroSecond3DEngine {
         e.hpEl.style.display = 'none';
       }
 
-      if (near && e.zoneLevel > this.level + 1 && e.kind !== 'boss') {
+      const showTacticalTag =
+        near &&
+        e.kind !== 'boss' &&
+        (e.kind === 'vanguard' || e.kind === 'leech' || e.kind === 'assassin' || e.kind === 'prism' || e.zoneLevel > this.level + 1);
+      if (showTacticalTag) {
         const tPos = this.projectToScreen(e.x, 2.75, e.z);
         e.tagEl.style.display = tPos.visible ? 'block' : 'none';
         e.tagEl.style.transform = `translate3d(${tPos.sx}px, ${tPos.sy}px, 0) translate(-50%, -50%)`;
       } else {
         e.tagEl.style.display = 'none';
+      }
+    }
+
+    for (const node of this.securityNodes) {
+      if (node.destroyed) continue;
+      if (Math.hypot(node.x - this.px, node.z - this.pz) < 20) {
+        const pos = this.projectToScreen(node.x, 3.2, node.z);
+        node.labelEl.style.display = pos.visible ? 'block' : 'none';
+        node.labelEl.style.transform = `translate3d(${pos.sx}px, ${pos.sy}px, 0) translate(-50%, -50%)`;
+        const hpPos = this.projectToScreen(node.x, 2.65, node.z);
+        node.hpEl.style.display = hpPos.visible ? 'block' : 'none';
+        node.hpEl.style.transform = `translate3d(${hpPos.sx}px, ${hpPos.sy}px, 0) translate(-50%, -50%)`;
+        const fill = node.hpEl.firstElementChild as HTMLElement | null;
+        if (fill) fill.style.width = `${Math.max(0, Math.round((node.hp / node.maxHp) * 100))}%`;
+      } else {
+        node.labelEl.style.display = 'none';
+        node.hpEl.style.display = 'none';
       }
     }
 
@@ -3751,7 +4749,7 @@ export class ZeroSecond3DEngine {
   }
 
   private updateCamera(dt: number, instant: boolean): void {
-    this.cameraZoomPunch = Math.max(0, this.cameraZoomPunch - dt * 1.1);
+    this.cameraZoomPunch = Math.max(0, this.cameraZoomPunch - dt * 1.15);
     const aspect = this.camera.aspect;
     const baseZoom = aspect < 0.72 ? 1.44 : aspect < 0.95 ? 1.2 : 0.98;
     const zoom = baseZoom * (1 - this.cameraZoomPunch);
@@ -3845,6 +4843,20 @@ export class ZeroSecond3DEngine {
     return best;
   }
 
+  private findNearestSecurityNode(x: number, z: number, maxRange: number): SecurityNode3D | null {
+    let best: SecurityNode3D | null = null;
+    let bestD = maxRange;
+    for (const n of this.securityNodes) {
+      if (n.destroyed) continue;
+      const d = Math.hypot(n.x - x, n.z - z);
+      if (d < bestD) {
+        bestD = d;
+        best = n;
+      }
+    }
+    return best;
+  }
+
   private getTotalAffix(
     key:
       | 'damagePct'
@@ -3875,8 +4887,9 @@ export class ZeroSecond3DEngine {
 
   private getEffectiveAttackCooldownMs(): number {
     const baseCd = this.equippedWeapon.attackCooldownMs || 300;
-    const rapid = Math.pow(0.78, this.chipCounts.rapid_trigger || 0);
-    return Math.max(100, Math.round(baseCd * rapid));
+    const rapid = Math.pow(0.84, Math.min(5, this.chipCounts.rapid_trigger || 0));
+    const gildedSurge = this.avatar.id === 'gilded' && this.gildedOverclockTimer > 0 ? 0.68 : 1.0;
+    return Math.max(105, Math.round(baseCd * rapid * gildedSurge));
   }
 
   private getGoldMultiplier(): number {
@@ -3885,7 +4898,7 @@ export class ZeroSecond3DEngine {
   }
 
   private getTimeBonusMultiplier(): number {
-    return 1 + (this.chipCounts.rapid_trigger || 0) * 0.2 + this.getTotalAffix('timeDropPct');
+    return 1 + Math.min(4, this.chipCounts.rapid_trigger || 0) * 0.16 + this.getTotalAffix('timeDropPct');
   }
 
   private getComboRank(hits: number): string {
@@ -3919,6 +4932,18 @@ export class ZeroSecond3DEngine {
       this.disposeObject3D(e.rig.root);
       e.hpEl.remove();
       e.tagEl.remove();
+    }
+    for (const n of this.securityNodes) {
+      if (!n.destroyed) {
+        this.scene.remove(n.mesh);
+        this.disposeObject3D(n.mesh);
+      }
+      n.labelEl.remove();
+      n.hpEl.remove();
+    }
+    for (const a of this.stasisAnchors) {
+      this.scene.remove(a.mesh);
+      this.disposeObject3D(a.mesh);
     }
     for (const b of this.enemyBullets) {
       this.scene.remove(b.mesh);
@@ -3988,6 +5013,9 @@ export class ZeroSecond3DEngine {
     for (const ft of this.floatingTexts) ft.el.remove();
 
     this.enemies = [];
+    this.securityNodes = [];
+    this.stasisAnchors = [];
+    this.bossBarriers = [];
     this.enemyBullets = [];
     this.telegraphs = [];
     this.playerProjectiles = [];
@@ -4005,6 +5033,47 @@ export class ZeroSecond3DEngine {
     this.pendingLootGround = null;
   }
 
+  private getClassGaugeSnapshot(): { value: number; max: number; ready: boolean; bonusText: string | null } {
+    if (this.avatar.id === 'chrono') {
+      return {
+        value: this.stasisAnchors.length,
+        max: 3,
+        ready: this.stasisAnchors.length > 0,
+        bonusText: this.stasisAnchors.length > 0 ? `奇點 ${this.stasisAnchors.length}/3 待引爆` : null,
+      };
+    }
+    if (this.avatar.id === 'sakura') {
+      return {
+        value: this.sakuraFocus,
+        max: 5,
+        ready: this.sakuraFocus >= 5,
+        bonusText: this.sakuraFocus >= 5 ? '極・一閃就緒!' : null,
+      };
+    }
+    if (this.avatar.id === 'gilded') {
+      return {
+        value: this.gildedAmmo,
+        max: 6,
+        ready: this.gildedAmmo === 1 || this.gildedOverclockTimer > 0,
+        bonusText:
+          this.gildedReloadTimer > 0
+            ? '換彈中(衝刺秒補)'
+            : this.gildedOverclockTimer > 0
+              ? '狂射加速!'
+              : this.gildedAmmo === 1
+                ? '下發黃金必暴!'
+                : null,
+      };
+    }
+    const totalTrojans = this.enemies.reduce((s, e) => s + (e.hp > 0 ? e.trojanStacks : 0), 0);
+    return {
+      value: Math.min(10, totalTrojans),
+      max: 10,
+      ready: totalTrojans >= 5,
+      bonusText: totalTrojans >= 5 ? `全場 ${totalTrojans} 毒可核爆!` : null,
+    };
+  }
+
   private emitHud(): void {
     const boss = this.enemies.find((e) => e.kind === 'boss' && e.hp > 0);
     const bossNearby = boss && Math.hypot(boss.x - this.px, boss.z - this.pz) < 22 ? boss : null;
@@ -4012,6 +5081,8 @@ export class ZeroSecond3DEngine {
     const nearZeroGate = Boolean(
       this.zeroGate && Math.hypot(this.px - this.zeroGate.x, this.pz - this.zeroGate.z) <= 4.2
     );
+    const nodesRemaining = this.securityNodes.filter((n) => !n.destroyed).length;
+    const cg = this.getClassGaugeSnapshot();
 
     const activeSkills: ActiveSkillBadge[] = Object.entries(this.chipCounts)
       .map(([id, lv]) => {
@@ -4021,17 +5092,23 @@ export class ZeroSecond3DEngine {
       .slice(0, 6);
 
     const bossTitleBase =
-      this.zeroDepth > 0 ? `ZERO ${this.zeroDepth} 層 BOSS・零秒審判機` : 'LV.10 BOSS・零秒審判機';
+      this.zeroDepth > 0
+        ? `Z${this.zeroDepth} BOSS・${this.dungeonPlan.bossSpec.name}`
+        : `BOSS・${this.dungeonPlan.bossSpec.name}`;
 
     this.callbacks.onHudUpdate({
       timeRemaining: Math.max(0, this.timeRemaining),
       maxTime: this.maxTime,
       guard: this.guard,
       maxGuard: this.maxGuard,
-      zoneName: this.currentZone.name,
-      zoneShort: this.currentZone.shortName,
-      zoneLevel: this.currentZone.recommendedLevel,
+      biomeName: this.dungeonPlan.biome.shortName,
+      zoneName: this.currentRoom.name,
+      zoneShort: this.currentRoom.shortName,
+      zoneLevel: this.currentRoom.zoneLevel,
       zeroDepth: this.zeroDepth,
+      nodesRemaining,
+      nodesTotal: this.nodesTotal,
+      bossLocked: !this.bossUnlocked,
       kills: this.kills,
       gold: this.gold,
       score: this.score,
@@ -4048,20 +5125,51 @@ export class ZeroSecond3DEngine {
       skill2CdSec: this.skill2Cd,
       skill3CdSec: this.skill3Cd,
       manualAim: this.manualAim,
+      classGaugeLabel: this.avatar.classGaugeLabel,
+      classGaugeValue: cg.value,
+      classGaugeMax: cg.max,
+      classGaugeReady: cg.ready,
+      classBonusText: cg.bonusText,
       equippedWeapon: this.equippedWeapon,
       equippedArmor: this.equippedArmor,
       equippedPet: this.equippedPet,
       activeSkills,
       npcRescued: this.npcRescued,
       frozenCount: this.frozenCount,
-      bossName: bossNearby ? (bossNearby.bossPhase2 ? `🔥 二階段狂暴・${bossTitleBase}` : bossTitleBase) : null,
+      bossName: bossNearby
+        ? bossNearby.brokenTimer > 0
+          ? `💥 破防易傷中・${bossTitleBase}`
+          : bossNearby.bossPhase2
+            ? `🔥 二階段狂暴・${bossTitleBase}`
+            : bossTitleBase
+        : null,
       bossHpRatio: bossNearby ? Math.max(0, bossNearby.hp / bossNearby.maxHp) : 0,
+      bossBreakRatio: bossNearby ? (bossNearby.brokenTimer > 0 ? bossNearby.brokenTimer / 4.0 : bossNearby.breakValue / 100) : 0,
+      bossBroken: Boolean(bossNearby && bossNearby.brokenTimer > 0),
       bannerText: this.bannerText,
       nearZeroGate,
       minimap: {
         px: this.px,
         pz: this.pz,
-        zoneId: this.currentZone.id,
+        currentRoomId: this.currentRoom.id,
+        bounds: this.dungeonPlan.bounds,
+        rooms: this.dungeonPlan.rooms.map((r) => ({
+          id: r.id,
+          cx: r.cx,
+          cz: r.cz,
+          halfW: r.halfW,
+          halfD: r.halfD,
+          role: r.role,
+          accentHex: r.accentHex,
+        })),
+        bridges: this.dungeonPlan.bridges.map((b) => ({
+          cx: b.cx,
+          cz: b.cz,
+          w: b.w,
+          d: b.d,
+          locked: b.leadsToBoss && !this.bossUnlocked,
+        })),
+        nodes: this.securityNodes.filter((n) => !n.destroyed).map((n) => ({ x: n.x, z: n.z })),
         chests: this.chests.filter((c) => !c.opened).map((c) => ({ x: c.x, z: c.z, tier: c.tier })),
         npcPos: this.npcPod && !this.npcPod.rescued ? { x: this.npcPod.x, z: this.npcPod.z } : null,
         bossPos: boss ? { x: boss.x, z: boss.z } : null,

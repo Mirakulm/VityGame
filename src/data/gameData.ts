@@ -17,6 +17,53 @@ export type PetId = 'turret_drone' | 'magnet_cat' | 'bounty_bot' | 'chrono_owl';
 export type LootRarity = 'common' | 'rare' | 'epic' | 'legendary';
 export type ZoneId = 'center' | 'west' | 'north' | 'east' | 'boss';
 
+export type BiomeId = 'cryo_lab' | 'crimson_reactor' | 'neon_shrine' | 'golden_vault' | 'void_rift';
+
+export type BossArchetypeId = 'arbiter' | 'onikiri' | 'titan' | 'omega';
+
+export type EnemyKind =
+  | 'striker'
+  | 'crusher'
+  | 'sniper'
+  | 'carrier'
+  | 'goldbot'
+  | 'vanguard'
+  | 'assassin'
+  | 'prism'
+  | 'leech'
+  | 'splitter'
+  | 'boss';
+
+export interface BiomeSpec {
+  id: BiomeId;
+  name: string;
+  shortName: string;
+  bgHex: number;
+  fogHex: number;
+  hemiSky: number;
+  hemiGround: number;
+  accentHex: string;
+  accentNum: number;
+  floorBase: string;
+  floorTile: string;
+  floorSeam: string;
+  floorBolt: string;
+  wallMain: string;
+  wallTrim: string;
+  emberColor: number;
+}
+
+export interface BossSpec {
+  id: BossArchetypeId;
+  name: string;
+  title: string;
+  accentHex: string;
+  accentNum: number;
+  speed: number;
+  hpMult: number;
+  mechanicHint: string;
+}
+
 export interface SkillSpec {
   id: string;
   name: string;
@@ -35,6 +82,10 @@ export interface AvatarSpec {
   accentColor: number;
   portraitUrl: string;
   cardUrl: string;
+  classMechanicName: string;
+  classMechanicDesc: string;
+  classGaugeLabel: string;
+  classGaugeMax: number;
   unfreezeSkillName: string;
   unfreezeSkillDesc: string;
   cutInQuote: string;
@@ -538,182 +589,340 @@ export function rollGearLoot(
   };
 }
 
-// 4 Playable Articulated 3D Voxel Heroes — EACH with 3 Active Action Skills + Signature Unfreeze Ultimate!
+// 5 Distinct Procedural Dungeon Biomes (rotates/varies every floor!)
+export const BIOMES: Record<BiomeId, BiomeSpec> = {
+  cryo_lab: {
+    id: 'cryo_lab',
+    name: '冷凍零號實驗室',
+    shortName: '冷凍實驗室',
+    bgHex: 0x050b14,
+    fogHex: 0x050b14,
+    hemiSky: 0xcffafe,
+    hemiGround: 0x1e293b,
+    accentHex: '#22d3ee',
+    accentNum: 0x22d3ee,
+    floorBase: '#213640',
+    floorTile: '#2d4854',
+    floorSeam: '#101d24',
+    floorBolt: '#4f7a8a',
+    wallMain: '#1f3240',
+    wallTrim: '#22d3ee',
+    emberColor: 0x67e8f9,
+  },
+  crimson_reactor: {
+    id: 'crimson_reactor',
+    name: '緋紅熔爐反應區',
+    shortName: '緋紅反應區',
+    bgHex: 0x14060a,
+    fogHex: 0x14060a,
+    hemiSky: 0xfecdd3,
+    hemiGround: 0x2a1218,
+    accentHex: '#fb7185',
+    accentNum: 0xfb7185,
+    floorBase: '#331d23',
+    floorTile: '#45262e',
+    floorSeam: '#180c0f',
+    floorBolt: '#804151',
+    wallMain: '#2b181f',
+    wallTrim: '#fb7185',
+    emberColor: 0xfb923c,
+  },
+  neon_shrine: {
+    id: 'neon_shrine',
+    name: '霓虹緋櫻神社區',
+    shortName: '霓虹神社區',
+    bgHex: 0x0d0718,
+    fogHex: 0x0d0718,
+    hemiSky: 0xfbcfe8,
+    hemiGround: 0x24163b,
+    accentHex: '#f472b6',
+    accentNum: 0xf472b6,
+    floorBase: '#271e3d',
+    floorTile: '#342852',
+    floorSeam: '#140e21',
+    floorBolt: '#6d4e9e',
+    wallMain: '#261b3a',
+    wallTrim: '#f472b6',
+    emberColor: 0xf9a8d4,
+  },
+  golden_vault: {
+    id: 'golden_vault',
+    name: '黃金數據金庫區',
+    shortName: '黃金金庫區',
+    bgHex: 0x110e05,
+    fogHex: 0x110e05,
+    hemiSky: 0xfef08a,
+    hemiGround: 0x292112,
+    accentHex: '#facc15',
+    accentNum: 0xfacc15,
+    floorBase: '#36301b',
+    floorTile: '#473f23',
+    floorSeam: '#1a170c',
+    floorBolt: '#8c7d42',
+    wallMain: '#2d2718',
+    wallTrim: '#facc15',
+    emberColor: 0xfde047,
+  },
+  void_rift: {
+    id: 'void_rift',
+    name: '虛空奇點裂隙帶',
+    shortName: '虛空裂隙帶',
+    bgHex: 0x090416,
+    fogHex: 0x090416,
+    hemiSky: 0xe9d5ff,
+    hemiGround: 0x1d1138,
+    accentHex: '#c084fc',
+    accentNum: 0xc084fc,
+    floorBase: '#251a40',
+    floorTile: '#312354',
+    floorSeam: '#120b21',
+    floorBolt: '#6f4eb3',
+    wallMain: '#21163b',
+    wallTrim: '#c084fc',
+    emberColor: 0xe879f9,
+  },
+};
+
+export const BIOME_ORDER: BiomeId[] = ['cryo_lab', 'crimson_reactor', 'neon_shrine', 'golden_vault', 'void_rift'];
+
+// 4 Distinct Rotating Floor Bosses!
+export const BOSS_SPECS: Record<BossArchetypeId, BossSpec> = {
+  arbiter: {
+    id: 'arbiter',
+    name: '零秒審判機・阿爾法',
+    title: '彈幕審判官',
+    accentHex: '#fb7185',
+    accentNum: 0xfb7185,
+    speed: 3.3,
+    hpMult: 1.0,
+    mechanicHint: '善用時停繞背與極限閃避打滿破防條！',
+  },
+  onikiri: {
+    id: 'onikiri',
+    name: '緋櫻劍魔・鬼切',
+    title: '瞬身居合斬機',
+    accentHex: '#f472b6',
+    accentNum: 0xf472b6,
+    speed: 4.4,
+    hpMult: 0.92,
+    mechanicHint: '高速突進拔刀！抓預警紅線開時停或極限閃避反打！',
+  },
+  titan: {
+    id: 'titan',
+    name: '磁暴泰坦・宙斯',
+    title: '重裝舉盾巨像',
+    accentHex: '#38bdf8',
+    accentNum: 0x38bdf8,
+    speed: 2.7,
+    hpMult: 1.18,
+    mechanicHint: '正面重盾減傷 75%！必須繞背、破盾或用技能打背後破防！',
+  },
+  omega: {
+    id: 'omega',
+    name: '虛空母艦・歐米茄',
+    title: '噬時奇點核心',
+    accentHex: '#c084fc',
+    accentNum: 0xc084fc,
+    speed: 3.0,
+    hpMult: 1.08,
+    mechanicHint: '會召喚噬時無人機吸取秒數！優先斬殺無人機並趁破防傾瀉大招！',
+  },
+};
+
+export const BOSS_ORDER: BossArchetypeId[] = ['arbiter', 'onikiri', 'titan', 'omega'];
+
+// 4 Playable Sculpted 3D Anime Heroes — EACH with a Truly Distinct Class Mechanic & Combat Loop!
 export const AVATARS: AvatarSpec[] = [
   {
     id: 'chrono',
     name: '時空行者',
     englishName: 'Chrono Walker',
-    role: '控場連斬 / 穹頂劍雨',
+    role: '奇點彈反 / 時間掌控者',
     accentHex: '#22d3ee',
     accentColor: 0x22d3ee,
     portraitUrl: '/art/hero_chrono.png',
     cardUrl: '/art/card_chrono.jpg',
+    classMechanicName: '靜止奇點・彈幕反噬',
+    classMechanicDesc: '時停消耗減半！時停中衝刺可布下最多 3 座「靜止奇點」，解凍瞬間將全場靜止子彈轉化為追蹤反擊彈並大量削韌！',
+    classGaugeLabel: '奇點',
+    classGaugeMax: 3,
     unfreezeSkillName: '重力奇點裂破',
-    unfreezeSkillDesc: '解除時停瞬間躍空砸地展開重力奇點，牽引敵群並粉碎所有靜止彈幕！',
-    cutInQuote: '「時間解凍——重力奇點，裂破！」',
+    unfreezeSkillDesc: '引爆所有靜止奇點，將周圍敵彈反噬為追蹤雷射，並大幅削減 Boss 破防條！',
+    cutInQuote: '「時間反轉——把彈幕全數奉還！」',
     starterWeapon: 'chrono_twinblade',
-    description: '雙持時空光刃的全能控場主角，具備瞬身穿刺、騰空旋風斬與穹頂劍雨三段動作連技！',
+    description: '時間戰術大師：時停最持久，專精把致命彈幕反轉成己方火力、牽引聚怪破防。',
     luckBonus: 0.08,
     goldMult: 1.0,
     baseGuard: 3,
-    moveSpeed: 8.0,
-    stopDrainPerSec: 15,
+    moveSpeed: 8.2,
+    stopDrainPerSec: 11,
     skill1: {
       id: 'chrono_blink',
-      name: '裂空閃斬',
-      shortName: '閃斬',
+      name: '裂空折躍斬',
+      shortName: '折躍',
       icon: '⚡',
-      cooldownSec: 3.4,
-      description: '高速瞬身突進留下一排光刃殘影，撕裂路徑上所有敵人！',
+      cooldownSec: 3.2,
+      description: '瞬身穿越敵人並直接繞至其背後，留下一枚引爆破防的時空奇點！',
     },
     skill2: {
       id: 'chrono_vortex',
-      name: '時空旋風斬',
-      shortName: '旋風',
+      name: '重力反轉場',
+      shortName: '反轉',
       icon: '🌀',
-      cooldownSec: 6.2,
-      description: '騰空 360° 迴旋雙刃龍捲風，持續連擊並捲碎周圍敵方子彈！',
+      cooldownSec: 5.8,
+      description: '張開重力場將周圍敵方子彈全部反彈成追蹤光彈，同時牽引敵群！',
     },
     skill3: {
       id: 'chrono_swordrain',
       name: '穹頂光劍雨',
       shortName: '劍雨',
       icon: '☄️',
-      cooldownSec: 10.5,
-      description: '躍起高舉雙刃召喚 14 把 3D 巨型光劍從天而降，轟炸整片戰場！',
+      cooldownSec: 10.0,
+      description: '躍空召喚 12 把追蹤巨劍貫穿敵陣，對破防目標造成額外處決重擊！',
     },
   },
   {
     id: 'sakura',
     name: '緋櫻武士',
     englishName: 'Sakura Samurai',
-    role: '居合拔刀 / 次元斬斷',
+    role: '蓄刃背擊 / 極限拔刀處決',
     accentHex: '#f472b6',
     accentColor: 0xf472b6,
     portraitUrl: '/art/hero_sakura.png',
     cardUrl: '/art/card_sakura.jpg',
-    unfreezeSkillName: '居合・一閃拔刀斬',
-    unfreezeSkillDesc: '解除時停瞬間低姿拔刀一閃，繞背必暴擊＋引爆全場流血！',
-    cutInQuote: '「花落之瞬——居合拔刀，一刀兩斷！」',
+    classMechanicName: '櫻魂刀意 (0–5 層)',
+    classMechanicDesc: '近戰連斬、背擊與極限閃避疊加「櫻魂刀意」；達 5 層時下一招必定「極・居合破盾處決 (2.5× 傷害)」並刷新衝刺！',
+    classGaugeLabel: '櫻魂',
+    classGaugeMax: 5,
+    unfreezeSkillName: '極・櫻吹雪拔刀',
+    unfreezeSkillDesc: '瞬間消耗櫻魂刀意拔刀一閃，無視正面舉盾、繞背 2.5× 處決並引爆全部流血！',
+    cutInQuote: '「櫻魂極意——一閃破甲！」',
     starterWeapon: 'sakura_katana',
-    description: '高機動霓虹太刀劍豪，結合收刀居合突斬、千櫻龍捲與全場次元斬斷，打擊感最炸裂！',
+    description: '高風險高回報近戰刺客：靠高速貼身連斬與繞背積蓄刀意，一刀斬碎盾怪與 Boss。',
     luckBonus: 0.05,
     goldMult: 1.0,
     baseGuard: 3,
-    moveSpeed: 8.5,
-    stopDrainPerSec: 19,
+    moveSpeed: 8.8,
+    stopDrainPerSec: 18,
     skill1: {
       id: 'sakura_iaido',
-      name: '緋櫻居合閃',
+      name: '緋櫻背刺閃',
       shortName: '居合',
       icon: '🌸',
-      cooldownSec: 3.0,
-      description: '低姿收刀蓄勢後極速貫穿一閃，附帶 4 層流血與華麗櫻花尾跡！',
+      cooldownSec: 2.8,
+      description: '低姿瞬閃穿過目標切到背後斬出必破盾居合，並累積 2 層櫻魂刀意！',
     },
     skill2: {
       id: 'sakura_tempest',
-      name: '千櫻龍捲舞',
-      shortName: '千櫻',
+      name: '見切・反擊風暴',
+      shortName: '見切',
       icon: '🌪️',
-      cooldownSec: 6.0,
-      description: '躍起旋轉捲起巨大粉金櫻花劍刃風暴，多段斬殺周圍敵群！',
+      cooldownSec: 5.5,
+      description: '0.6 秒無敵見切格擋周圍彈幕並迴旋斬擊，成功消彈立刻回滿 3 層櫻魂！',
     },
     skill3: {
       id: 'sakura_judgement',
       name: '奧義・次元斬斷',
       shortName: '次元斬',
       icon: '⚔️',
-      cooldownSec: 10.2,
-      description: '高空收刀引爆 8 道交錯空間斬裂線，瞬間秒殺範圍內所有敵人！',
+      cooldownSec: 9.8,
+      description: '無視護盾交錯斬裂全場空間，每層櫻魂額外提升 30% 處決傷害與破防值！',
     },
   },
   {
     id: 'gilded',
     name: '鎏金槍手',
     englishName: 'Gilded Gunslinger',
-    role: '極速槍舞 / 衛星砲擊',
+    role: '六發左輪 / 硬幣彈射破盾',
     accentHex: '#facc15',
     accentColor: 0xfacc15,
     portraitUrl: '/art/hero_gilded.png',
     cardUrl: '/art/card_gilded.jpg',
-    unfreezeSkillName: '黃金時刻・全彈齊射',
-    unfreezeSkillDesc: '解除時停瞬間齊射 12 發追蹤金彈並召喚黃金軌道砲，命中爆金幣！',
-    cutInQuote: '「全彈鎖定——黃金時刻，開火！」',
+    classMechanicName: '黃金六發彈倉 & 戰術翻滾裝填',
+    classMechanicDesc: '普攻消耗 6 發彈倉，第 6 發為必暴貫穿金彈！發動「衝刺」立刻完美裝填並獲得 2.5 秒狂射加速；技能 1 拋硬幣可折射破盾雷射！',
+    classGaugeLabel: '金彈',
+    classGaugeMax: 6,
+    unfreezeSkillName: '黃金時刻・硬幣連環折射',
+    unfreezeSkillDesc: '向空中拋出 3 枚黃金硬幣並瞬間齊射折射，必中敵人弱點背後並爆出金幣！',
+    cutInQuote: '「正中紅心——黃金彈倉滿載！」',
     starterWeapon: 'gilded_pistols',
-    description: '雙槍雜技神射手，擁有滑步扇射、360° 槍林彈雨轉圈與衛星雷射轟炸！',
-    luckBonus: 0.14,
+    description: '節奏操作型神射手：掌握「打空六發 → 翻滾完美換彈 → 拋幣折射弱點」的爽快槍手連招！',
+    luckBonus: 0.16,
     goldMult: 1.25,
     baseGuard: 2,
-    moveSpeed: 8.1,
-    stopDrainPerSec: 19,
+    moveSpeed: 8.3,
+    stopDrainPerSec: 18,
     skill1: {
-      id: 'gilded_slide',
-      name: '滑步雙槍掃射',
-      shortName: '滑射',
-      icon: '🔫',
-      cooldownSec: 3.2,
-      description: '戰術滑步拉開距離同時傾瀉 9 發貫穿黃金穿甲彈！',
+      id: 'gilded_coin',
+      name: '黃金硬幣彈射',
+      shortName: '拋幣',
+      icon: '🪙',
+      cooldownSec: 3.0,
+      description: '滑步同時拋出空中金幣並自動點射折射，貫穿繞背必暴破盾並瞬間填滿彈倉！',
     },
     skill2: {
       id: 'gilded_bulletstorm',
-      name: '黃金槍舞風暴',
-      shortName: '槍舞',
+      name: '左輪速射狂潮',
+      shortName: '速射',
       icon: '💥',
-      cooldownSec: 6.4,
-      description: '騰空高速自轉向 360° 狂掃 24 發追蹤金彈與手榴彈爆破！',
+      cooldownSec: 6.0,
+      description: '清空加強彈倉高速傾瀉 16 發追蹤穿甲金彈，對舉盾敵人強制擊退破防！',
     },
     skill3: {
       id: 'gilded_orbital',
       name: '衛星賞金雷射',
       shortName: '軌道砲',
       icon: '🛰️',
-      cooldownSec: 10.5,
-      description: '鎖定戰場召喚 7 道天降黃金衛星光柱連續轟炸，擊殺爆雙倍金幣！',
+      cooldownSec: 10.2,
+      description: '鎖定最高威脅目標降下 6 道天基黃金衛星光柱，直接轟碎護盾並噴灑金幣！',
     },
   },
   {
     id: 'hacker',
     name: '霓虹駭客',
     englishName: 'Neon Hacker',
-    role: '矩陣雷爆 / 極致刷金',
+    role: '木馬疊層 / 系統劫持破盾',
     accentHex: '#34d399',
     accentColor: 0x34d399,
     portraitUrl: '/art/hero_hacker.png',
     cardUrl: '/art/card_hacker.jpg',
-    unfreezeSkillName: '超頻點金駭入',
-    unfreezeSkillDesc: '解除時停瞬間駭入全場敵人，傳導綠色雷電並直接挖出金幣與時間碎片！',
-    cutInQuote: '「系統權限覆寫——點金協定啟動！」',
+    classMechanicName: '木馬感染 & 遠端系統劫持',
+    classMechanicDesc: '普攻與技能持續植入「木馬病毒 (最高 5 層)」，減速敵人並削弱護盾；技能 2 直接駭入敵人癱瘓舉盾並引發內爆！',
+    classGaugeLabel: '感染數',
+    classGaugeMax: 10,
+    unfreezeSkillName: 'ROOT 權限・全場過載引爆',
+    unfreezeSkillDesc: '按全場所有敵人的木馬病毒總層數引發連鎖數據核爆，直接清空護盾並榨取秒數！',
+    cutInQuote: '「權限覆寫完成——木馬全面引爆！」',
     starterWeapon: 'cyber_whip',
-    description: '高幸運刷寶王者，具備代碼瞬移、EMP 病毒矩陣與系統超頻全屏點金風暴！',
+    description: '戰術控場與刷寶專家：鋪毒削弱敵軍、劫持癱瘓重盾精英、再用 Root 過載全場收割！',
     luckBonus: 0.45,
     goldMult: 1.55,
     baseGuard: 2,
-    moveSpeed: 8.4,
-    stopDrainPerSec: 18,
+    moveSpeed: 8.5,
+    stopDrainPerSec: 17,
     skill1: {
       id: 'hacker_blink',
-      name: '代碼瞬移爆破',
-      shortName: '瞬駭',
-      icon: '💚',
-      cooldownSec: 3.1,
-      description: '數據化瞬移衝刺並在起點與終點引爆雙重電磁代碼衝擊波！',
+      name: '木馬瞬移播毒',
+      shortName: '播毒',
+      icon: '🦠',
+      cooldownSec: 3.0,
+      description: '數據瞬移穿越戰場，對路徑與落點敵人直接植入 3 層木馬病毒並減速！',
     },
     skill2: {
       id: 'hacker_emp',
-      name: '病毒矩陣領域',
-      shortName: '矩陣',
-      icon: '⚡',
-      cooldownSec: 6.2,
-      description: '高舉終端展開駭客能量環，連鎖電擊敵群並清除來襲彈幕！',
+      name: '系統劫持・破盾',
+      shortName: '劫持',
+      icon: '🔓',
+      cooldownSec: 5.8,
+      description: '駭入周圍受感染敵人：瞬間粉碎敵方護盾、強制昏迷 2 秒並清除周圍子彈！',
     },
     skill3: {
       id: 'hacker_jackpot',
-      name: '超頻點金風暴',
-      shortName: '點金',
-      icon: '🪙',
-      cooldownSec: 10.0,
-      description: '駭入整座實驗室降下綠色代碼雷雨，把命中的敵人直接爆成金幣噴泉！',
+      name: 'ROOT 數據核爆',
+      shortName: '核爆',
+      icon: '💻',
+      cooldownSec: 9.8,
+      description: '引爆全場每層木馬病毒造成巨量連鎖雷爆，同時榨出大量金幣與時間碎片！',
     },
   },
 ];
